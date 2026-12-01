@@ -37,6 +37,11 @@ components:
         db: { type: string, example: up }
         dbLatencyMs: { type: integer, example: 4 }
         uptimeSeconds: { type: integer, example: 120 }
+        commit:
+          type: string
+          nullable: true
+          description: Git commit of the running deploy (null outside Render)
+          example: 978a6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b
     Error:
       type: object
       properties:

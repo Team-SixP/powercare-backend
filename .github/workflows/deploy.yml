@@ -1,0 +1,81 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Queue deploys instead of cancelling them, so a migration is never cut off halfway.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  migrate:
+    name: Migrate production database
+    needs: ci
+    # Only main may touch production, even when the workflow is started by hand.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+
+  deploy:
+    name: Deploy to Render
+    needs: migrate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.API_BASE_URL }}
+    steps:
+      - name: Trigger Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+
+      # Render free instances are slow to wake, and the old instance keeps answering
+      # until the new one takes over, so wait until /health reports this commit.
+      - name: Wait for the new version to be healthy
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+        run: |
+          url="${API_BASE_URL%/}/api/v1/health"
+          deadline=$((SECONDS + 600))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            body=$(curl -fsS --max-time 30 "$url" 2>/dev/null || true)
+            status=$(printf '%s' "$body" | jq -r '.data.status // empty' 2>/dev/null || true)
+            commit=$(printf '%s' "$body" | jq -r '.data.commit // empty' 2>/dev/null || true)
+            if [ "$status" = "ok" ] && [ "$commit" = "$EXPECTED_COMMIT" ]; then
+              echo "Healthy on $commit"
+              exit 0
+            fi
+            echo "Not ready yet (status=${status:-none}, commit=${commit:-none}); retrying in 15s"
+            sleep 15
+          done
+          echo "::error::$url did not report a healthy $EXPECTED_COMMIT within 10 minutes"
+          exit 1

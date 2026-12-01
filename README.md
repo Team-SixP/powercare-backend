@@ -94,6 +94,46 @@ mock-triage/      fake AI triage service for local development
 
 `mock-triage/` implements the AI triage contract (`POST /triage` with an `x-api-key` header) using keyword rules and a random confidence. Set `MOCK_TRIAGE_DELAY_MS` or `MOCK_TRIAGE_FAIL_RATE` in `.env` to simulate a slow or failing AI service.
 
+## CI/CD
+
+GitHub Actions runs the checks, applies production migrations, deploys to Render and confirms the new version is live. The API runs on Render (free web service), the database on Neon (free Postgres).
+
+### Branch flow
+
+```
+feature/*  ──PR──▶  dev  ──PR──▶  main  ──▶  production
+             CI           CI          CI → migrate → deploy → health check
+```
+
+- Open a PR from `feature/*` into `dev`: CI runs.
+- Open a PR from `dev` into `main`: CI runs again. Merging it starts the deploy.
+- Nothing deploys unless the tests pass.
+
+| Workflow         | Runs on                                                      | What it does                                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.yml`         | PRs to `main`/`dev`, pushes to `dev`, called by `deploy.yml` | **Lint, audit & validate**: ESLint, Prettier, `prisma validate`, `npm audit` (production, high+). **Tests (Postgres)**: `prisma migrate deploy` on a throwaway Postgres 16, then Jest with coverage (artifact kept 7 days). |
+| `deploy.yml`     | Pushes to `main`, manual run                                 | Reuses CI → `prisma migrate deploy` on Neon → triggers the Render deploy hook → polls `/api/v1/health` every 15s for up to 10 min until it reports the pushed commit.                                                       |
+| `dependabot.yml` | Weekly (npm), monthly (Actions)                              | Update PRs into `dev`. Dev dependencies are grouped; Prisma major versions are ignored.                                                                                                                                     |
+
+### One-time GitHub settings
+
+1. **Settings → Environments → New environment `production`**
+   - Secrets: `DATABASE_URL` (Neon pooled URL, `main` branch), `DIRECT_URL` (Neon direct URL, `main` branch), `RENDER_DEPLOY_HOOK_URL` (Render → Settings → Deploy Hook).
+   - Variable: `API_BASE_URL` (e.g. `https://powercare-api.onrender.com`, no trailing slash).
+2. **Settings → Branches → branch protection** for `main` and `dev`:
+   - Require a pull request before merging.
+   - Require status checks to pass: **Lint, audit & validate** and **Tests (Postgres)**.
+
+### One-time Render settings
+
+- Build command: `npm ci`
+- Start command: `npm start`
+- Health check path: `/api/v1/health`
+- Auto-deploy: **Off** (GitHub Actions triggers deploys after migrations).
+- Environment variables: everything in `.env.example` with production values, plus `NODE_ENV=production` and `TRUST_PROXY=1`. Use the Neon `main` branch pooled URL for `DATABASE_URL`. Render sets `PORT` and `RENDER_GIT_COMMIT` itself.
+
+Migrations run before the new code is deployed, so each migration must keep working with the version that is still running (add columns before using them; remove them in a later release).
+
 ## Tests
 
 ```bash
