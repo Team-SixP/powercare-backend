@@ -28,6 +28,7 @@ const schema = z.object({
 
   // Database
   DATABASE_URL: required.regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// connection string'),
+  DIRECT_URL: required.regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// connection string'),
 
   // Auth
   JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),

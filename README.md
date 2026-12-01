@@ -45,6 +45,13 @@ npm run dev
 
 The app validates every environment variable at startup and exits with a list of what is missing or invalid.
 
+The database is a Neon project with two branches: `main` (deployed app) and `dev` (local development). `DATABASE_URL` is the pooled connection the app uses; `DIRECT_URL` is the direct connection `prisma migrate` needs. Get both with the Neon CLI:
+
+```bash
+neon connection-string dev --database-name powercare --pooled --prisma   # DATABASE_URL
+neon connection-string dev --database-name powercare --prisma            # DIRECT_URL
+```
+
 ## Scripts
 
 | Script                | What it does                                    |
