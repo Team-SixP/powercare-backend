@@ -8,6 +8,13 @@ const envFile = process.env.NODE_ENV === 'test' ? '.env.test' : '.env';
 dotenv.config({ path: fileURLToPath(new URL(`../../${envFile}`, import.meta.url)), quiet: true });
 
 const required = z.string().trim().min(1, 'must not be empty');
+// Optional variables: an empty value (KEY=) counts as unset.
+const optional = (schema) =>
+  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+const postgresUrl = required.regex(
+  /^postgres(ql)?:\/\//,
+  'must be a postgresql:// connection string',
+);
 const positiveInt = (fallback) => z.coerce.number().int().positive().default(fallback);
 
 const schema = z.object({
@@ -27,8 +34,8 @@ const schema = z.object({
   TRUST_PROXY: z.coerce.number().int().nonnegative().default(0), // proxy hops in front of the app (1 on Render)
 
   // Database
-  DATABASE_URL: required.regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// connection string'),
-  DIRECT_URL: required.regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// connection string'),
+  DATABASE_URL: postgresUrl, // Neon pooled connection, used by the app
+  DIRECT_URL: optional(postgresUrl), // Neon direct connection, used by prisma migrate; defaults to DATABASE_URL
 
   // Auth
   JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
@@ -58,6 +65,9 @@ const schema = z.object({
   MOCK_TRIAGE_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
   MOCK_TRIAGE_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
 
+  // Deployment
+  RENDER_GIT_COMMIT: optional(z.string().trim()), // set automatically by Render; reported by /health
+
   // Email (nodemailer over SMTP)
   SMTP_HOST: required,
   SMTP_PORT: positiveInt(587),
@@ -83,5 +93,9 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+const data = { ...parsed.data, DIRECT_URL: parsed.data.DIRECT_URL ?? parsed.data.DATABASE_URL };
+// schema.prisma reads DIRECT_URL straight from process.env, so make the default visible there too.
+process.env.DIRECT_URL ??= data.DIRECT_URL;
+
 /** Validated, typed environment. Import this instead of reading process.env. */
-export const env = Object.freeze(parsed.data);
+export const env = Object.freeze(data);

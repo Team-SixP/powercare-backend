@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [dev]
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref. When deploy.yml calls this workflow,
+# github.workflow is "Deploy", so runs that are part of a deploy are never cancelled.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'CI' }}
+
+jobs:
+  quality:
+    name: Lint, audit & validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Dummy values: prisma validate only needs the variables to exist.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      DIRECT_URL: postgresql://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npx prettier --check .
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  test:
+    name: Tests (Postgres)
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: powercare_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d powercare_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    # Dummy values for every variable src/config/env.js requires. Never real secrets.
+    env:
+      NODE_ENV: test
+      LOG_LEVEL: silent
+      CORS_ORIGINS: http://localhost:5173
+      DATABASE_URL: postgresql://test:test@localhost:5432/powercare_test
+      DIRECT_URL: postgresql://test:test@localhost:5432/powercare_test
+      JWT_ACCESS_SECRET: ci-dummy-jwt-secret-not-used-anywhere-else
+      CLOUDINARY_CLOUD_NAME: ci-dummy
+      CLOUDINARY_API_KEY: ci-dummy
+      CLOUDINARY_API_SECRET: ci-dummy
+      TRIAGE_URL: http://localhost:5001
+      TRIAGE_API_KEY: ci-dummy
+      SMTP_HOST: localhost
+      SMTP_USER: ci-dummy
+      SMTP_PASS: ci-dummy
+      MAIL_FROM: PowerCare CI <ci@example.com>
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Run tests
+        run: npm test -- --coverage --ci
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
