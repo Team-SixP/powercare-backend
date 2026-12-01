@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.local
+.env.*.local
+coverage/
+uploads/
+*.log
+.DS_Store
+
+# Local notes / assistant settings
+.claude/
+CLAUDE.md
+KICKOFF_PROMPT.md

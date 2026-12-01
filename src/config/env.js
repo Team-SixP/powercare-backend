@@ -1,0 +1,86 @@
+// Loads .env (or .env.test under Jest) and validates every variable with Zod.
+// If anything is missing or invalid the process exits at startup with a clear list of problems.
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+const envFile = process.env.NODE_ENV === 'test' ? '.env.test' : '.env';
+dotenv.config({ path: fileURLToPath(new URL(`../../${envFile}`, import.meta.url)), quiet: true });
+
+const required = z.string().trim().min(1, 'must not be empty');
+const positiveInt = (fallback) => z.coerce.number().int().positive().default(fallback);
+
+const schema = z.object({
+  // Server
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: positiveInt(4000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  CORS_ORIGINS: required
+    .transform((value) =>
+      value
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.url('each origin must be a full URL, e.g. http://localhost:5173')).min(1)),
+  JSON_BODY_LIMIT: z.string().default('100kb'),
+  TRUST_PROXY: z.coerce.number().int().nonnegative().default(0), // proxy hops in front of the app (1 on Render)
+
+  // Database
+  DATABASE_URL: required.regex(/^postgres(ql)?:\/\//, 'must be a postgresql:// connection string'),
+
+  // Auth
+  JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
+  JWT_ACCESS_TTL: z
+    .string()
+    .regex(/^\d+[smhd]$/, 'must look like 15m, 1h or 7d')
+    .default('15m'),
+  REFRESH_TOKEN_TTL_DAYS: positiveInt(7),
+
+  // Rate limits
+  RATE_LIMIT_WINDOW_MS: positiveInt(15 * 60 * 1000),
+  RATE_LIMIT_MAX: positiveInt(300),
+  PUBLIC_RATE_LIMIT_MAX: positiveInt(20),
+
+  // Uploads (Cloudinary)
+  CLOUDINARY_CLOUD_NAME: required,
+  CLOUDINARY_API_KEY: required,
+  CLOUDINARY_API_SECRET: required,
+
+  // AI triage
+  TRIAGE_URL: z.url('must be a full URL, e.g. http://localhost:5001'),
+  TRIAGE_API_KEY: required,
+  TRIAGE_TIMEOUT_MS: positiveInt(5000),
+
+  // Mock triage service (local dev only)
+  MOCK_TRIAGE_PORT: positiveInt(5001),
+  MOCK_TRIAGE_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
+  MOCK_TRIAGE_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
+
+  // Email (nodemailer over SMTP)
+  SMTP_HOST: required,
+  SMTP_PORT: positiveInt(587),
+  SMTP_USER: required,
+  SMTP_PASS: required,
+  MAIL_FROM: required,
+});
+
+const parsed = schema.safeParse(process.env);
+
+if (!parsed.success) {
+  const problems = parsed.error.issues.map((issue) => {
+    const name = issue.path.join('.');
+    return process.env[issue.path[0]] === undefined
+      ? `  - ${name}: missing`
+      : `  - ${name}: ${issue.message}`;
+  });
+  // The logger depends on env, so report with console.error. Values are never printed.
+  console.error(
+    `\nInvalid environment configuration (${envFile}):\n${problems.join('\n')}\n\n` +
+      'Copy .env.example to .env and fill in the values.\n',
+  );
+  process.exit(1);
+}
+
+/** Validated, typed environment. Import this instead of reading process.env. */
+export const env = Object.freeze(parsed.data);

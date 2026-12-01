@@ -1,0 +1,441 @@
+// PowerCare NG — Prisma schema (PostgreSQL)
+// Draft v1 for review. Plain JS project; Prisma client generated as usual.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum Role {
+  RESIDENT
+  MANAGER
+  TECHNICIAN
+  ADMIN
+}
+
+enum FaultCategory {
+  NO_POWER
+  PARTIAL_POWER
+  VOLTAGE_FLUCTUATION
+  SOCKET
+  LIGHTING
+  SWITCH
+  BREAKER_TRIPPING
+  METER
+  WIRING
+  SPARKS_OR_SMOKE
+  OTHER
+}
+
+enum WorkStatus {
+  REPORTED
+  ASSIGNED
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum IncidentType {
+  GRID_OUTAGE
+  BUILDING_FAULT
+  UNIT_FAULT
+  UNKNOWN
+}
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ReportChannel {
+  QR
+  WEB
+}
+
+enum ClassificationSource {
+  SYSTEM
+  MANAGER
+}
+
+enum TriageStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  INSPECTION_SCHEDULED
+  CLOSED
+}
+
+enum NotificationType {
+  NEW_REPORT
+  DANGER_FLAG
+  INCIDENT_CREATED
+  INCIDENT_UPDATED
+  ASSIGNMENT
+  RECURRENCE_ALERT
+  STATUS_CHANGE
+}
+
+// ─────────────────────────────────────────────
+// USERS & AUTH
+// ─────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(uuid())
+  fullName     String
+  email        String   @unique
+  phone        String?
+  passwordHash String
+  role         Role
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  estateRoles         EstateStaff[]
+  refreshTokens       RefreshToken[]
+  reports             Report[]          @relation("ReportedBy")
+  severityConfirmed   Report[]          @relation("SeverityConfirmedBy")
+  incidentsClassified Incident[]        @relation("ClassifiedBy")
+  assignmentsGiven    Assignment[]      @relation("AssignedBy")
+  assignmentsTaken    Assignment[]      @relation("AssignedTo")
+  statusChanges       StatusHistory[]
+  alertsAcknowledged  RecurrenceAlert[]
+  notifications       Notification[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// Which managers / technicians work on which estate
+model EstateStaff {
+  userId   String
+  estateId String
+  addedAt  DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  estate Estate @relation(fields: [estateId], references: [id], onDelete: Cascade)
+
+  @@id([userId, estateId])
+  @@map("estate_staff")
+}
+
+// ─────────────────────────────────────────────
+// PROPERTY HIERARCHY  Estate → Building → Unit
+// ─────────────────────────────────────────────
+
+model Estate {
+  id        String   @id @default(uuid())
+  name      String
+  address   String
+  city      String
+  state     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  settings  EstateSettings?
+  buildings Building[]
+  staff     EstateStaff[]
+  reports   Report[]
+  incidents Incident[]
+
+  @@map("estates")
+}
+
+// Detection rules live in data, not code, so each estate can tune them
+model EstateSettings {
+  estateId               String @id
+  groupingWindowMinutes  Int    @default(30) // reports this close together can join one incident
+  recurrenceThreshold    Int    @default(3) // e.g. 3 faults…
+  recurrenceWindowDays   Int    @default(60) // …within 60 days
+  gridOutageMinBuildings Int    @default(2) // outage in ≥ N buildings → suggest GRID_OUTAGE
+
+  estate Estate @relation(fields: [estateId], references: [id], onDelete: Cascade)
+
+  @@map("estate_settings")
+}
+
+model Building {
+  id        String   @id @default(uuid())
+  estateId  String
+  name      String // "Block B"
+  qrToken   String   @unique // for common-area reports (lobby, stairwell)
+  createdAt DateTime @default(now())
+
+  estate    Estate     @relation(fields: [estateId], references: [id], onDelete: Cascade)
+  units     Unit[]
+  reports   Report[]
+  incidents Incident[]
+
+  @@unique([estateId, name])
+  @@map("buildings")
+}
+
+model Unit {
+  id         String   @id @default(uuid())
+  buildingId String
+  label      String // "4B"
+  qrToken    String   @unique // random, opaque; never the unit id
+  createdAt  DateTime @default(now())
+
+  building         Building          @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  reports          Report[]
+  recurrenceAlerts RecurrenceAlert[]
+
+  @@unique([buildingId, label])
+  @@map("units")
+}
+
+// ─────────────────────────────────────────────
+// REPORTS  (what a resident sends — never merged or deleted)
+// ─────────────────────────────────────────────
+
+model Report {
+  id     String @id @default(uuid())
+  number Int    @unique @default(autoincrement()) // shown as PCN-000123
+
+  // Location — estate/building copied in for fast filtering
+  estateId   String
+  buildingId String
+  unitId     String? // null = common-area report
+
+  // Reporter — account optional (QR reports can be anonymous)
+  reporterId       String?
+  reporterName     String?
+  reporterPhone    String?
+  trackingCodeHash String // short code the resident uses with the reference
+  channel          ReportChannel
+
+  category    FaultCategory
+  description String
+  status      WorkStatus    @default(REPORTED)
+
+  // Safety — keyword rules (run instantly in our code)
+  keywordFlags           String[] // e.g. ["smoke", "burning smell"]
+  isPotentiallyDangerous Boolean  @default(false)
+
+  // Safety — human-confirmed severity (AI suggestion lives in TriageResult)
+  confirmedSeverity     Severity?
+  severityConfirmedById String?
+  severityConfirmedAt   DateTime?
+
+  incidentId String?
+
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  resolvedAt DateTime?
+
+  estate              Estate          @relation(fields: [estateId], references: [id])
+  building            Building        @relation(fields: [buildingId], references: [id])
+  unit                Unit?           @relation(fields: [unitId], references: [id])
+  reporter            User?           @relation("ReportedBy", fields: [reporterId], references: [id])
+  severityConfirmedBy User?           @relation("SeverityConfirmedBy", fields: [severityConfirmedById], references: [id])
+  incident            Incident?       @relation(fields: [incidentId], references: [id])
+  photos              ReportPhoto[]
+  triage              TriageResult?
+  assignments         Assignment[]
+  statusHistory       StatusHistory[]
+
+  @@index([buildingId, createdAt]) // grouping: "recent reports in this building"
+  @@index([unitId, category, createdAt]) // recurrence: "same fault, same unit, last 60 days"
+  @@index([estateId, status]) // dashboard
+  @@index([incidentId])
+  @@index([isPotentiallyDangerous, status])
+  @@map("reports")
+}
+
+model ReportPhoto {
+  id        String   @id @default(uuid())
+  reportId  String
+  url       String
+  publicId  String // Cloudinary id, needed to delete
+  mimeType  String
+  sizeBytes Int
+  createdAt DateTime @default(now())
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+  @@map("report_photos")
+}
+
+// AI service output — kept apart from human decisions
+model TriageResult {
+  id                String         @id @default(uuid())
+  reportId          String         @unique
+  status            TriageStatus   @default(PENDING)
+  suggestedCategory FaultCategory?
+  suggestedSeverity Severity?
+  dangerFlags       String[]
+  confidence        Float?
+  modelVersion      String?
+  attempts          Int            @default(0)
+  lastError         String?
+  requestedAt       DateTime       @default(now())
+  completedAt       DateTime?
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("triage_results")
+}
+
+// ─────────────────────────────────────────────
+// INCIDENTS  (system-made groups of related reports)
+// ─────────────────────────────────────────────
+
+model Incident {
+  id     String @id @default(uuid())
+  number Int    @unique @default(autoincrement()) // shown as INC-000045
+
+  estateId   String
+  buildingId String? // null when it spans buildings (grid outage)
+
+  title      String // "Power outage — Block B"
+  type       IncidentType         @default(UNKNOWN)
+  typeSource ClassificationSource @default(SYSTEM)
+  severity   Severity?
+  status     WorkStatus           @default(REPORTED)
+
+  // Cached counts so the status board is one cheap read
+  reportCount       Int @default(0)
+  affectedUnitCount Int @default(0)
+
+  firstReportedAt DateTime
+  lastReportedAt  DateTime // grouping window is measured from here
+
+  classifiedById String?
+  classifiedAt   DateTime?
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  estate        Estate          @relation(fields: [estateId], references: [id])
+  building      Building?       @relation(fields: [buildingId], references: [id])
+  classifiedBy  User?           @relation("ClassifiedBy", fields: [classifiedById], references: [id])
+  reports       Report[]
+  assignments   Assignment[]
+  statusHistory StatusHistory[]
+
+  @@index([buildingId, status, lastReportedAt]) // "open incident in this building?"
+  @@index([estateId, status])
+  @@map("incidents")
+}
+
+// ─────────────────────────────────────────────
+// WORK: assignments, status history, recurrence
+// ─────────────────────────────────────────────
+
+// A job is either an incident OR a single report (enforced by a CHECK in SQL migration)
+// Completion fields double as the maintenance history
+model Assignment {
+  id           String    @id @default(uuid())
+  incidentId   String?
+  reportId     String?
+  technicianId String
+  assignedById String
+  note         String?
+  isActive     Boolean   @default(true) // false when reassigned
+  assignedAt   DateTime  @default(now())
+  startedAt    DateTime?
+  completedAt  DateTime?
+  workDone     String? // what the technician fixed
+
+  incident   Incident? @relation(fields: [incidentId], references: [id])
+  report     Report?   @relation(fields: [reportId], references: [id])
+  technician User      @relation("AssignedTo", fields: [technicianId], references: [id])
+  assignedBy User      @relation("AssignedBy", fields: [assignedById], references: [id])
+
+  @@index([technicianId, isActive])
+  @@index([incidentId])
+  @@index([reportId])
+  @@map("assignments")
+}
+
+// Every status change, who made it, when — powers audit + resolution-time analytics
+model StatusHistory {
+  id          String      @id @default(uuid())
+  reportId    String?
+  incidentId  String?
+  fromStatus  WorkStatus?
+  toStatus    WorkStatus
+  changedById String? // null = system
+  note        String?
+  createdAt   DateTime    @default(now())
+
+  report    Report?   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  incident  Incident? @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  changedBy User?     @relation(fields: [changedById], references: [id])
+
+  @@index([reportId, createdAt])
+  @@index([incidentId, createdAt])
+  @@map("status_history")
+}
+
+model RecurrenceAlert {
+  id                String        @id @default(uuid())
+  unitId            String
+  category          FaultCategory
+  occurrenceCount   Int
+  windowDays        Int // settings at the time the alert fired
+  threshold         Int
+  firstOccurrenceAt DateTime
+  lastOccurrenceAt  DateTime
+  status            AlertStatus   @default(OPEN)
+  acknowledgedById  String?
+  acknowledgedAt    DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  unit           Unit  @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  acknowledgedBy User? @relation(fields: [acknowledgedById], references: [id])
+
+  // One OPEN alert per unit+category: partial unique index in SQL migration
+  @@index([unitId, category, status])
+  @@map("recurrence_alerts")
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATIONS (in-app; email sent alongside)
+// ─────────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String
+  data      Json? // { reportId, incidentId, ... } for deep links
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}

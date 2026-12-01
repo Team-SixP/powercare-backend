@@ -1,0 +1,14 @@
+#!/bin/sh
+# Remove any AI attribution lines from commit messages, then trim trailing blank lines.
+MSG_FILE="$1"
+TMP="$MSG_FILE.tmp"
+grep -v -i \
+  -e '^co-authored-by:.*claude' \
+  -e '^co-authored-by:.*anthropic\.com' \
+  -e '^claude-session:' \
+  -e 'generated with \[*claude code' \
+  "$MSG_FILE" \
+  | awk '{ lines[NR] = $0 } END { n = NR; while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print lines[i] }' \
+  > "$TMP"
+mv "$TMP" "$MSG_FILE"
+exit 0

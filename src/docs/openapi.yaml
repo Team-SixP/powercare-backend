@@ -1,0 +1,49 @@
+openapi: 3.0.3
+info:
+  title: PowerCare NG API
+  version: 0.1.0
+  description: Know the fault. Spot the danger. Prevent the repeat.
+servers:
+  - url: /api/v1
+tags:
+  - name: System
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: API and database health check
+      responses:
+        '200':
+          description: API is up and the database answers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Health'
+        '503':
+          description: Database is unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  schemas:
+    Health:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+        db: { type: string, example: up }
+        dbLatencyMs: { type: integer, example: 4 }
+        uptimeSeconds: { type: integer, example: 120 }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: DB_UNAVAILABLE }
+            message: { type: string, example: Database is unreachable }
+            details: {}

@@ -1,0 +1,8 @@
+node_modules/
+coverage/
+package-lock.json
+prisma/migrations/
+CLAUDE.md
+KICKOFF_PROMPT.md
+.claude/
+.githooks/
