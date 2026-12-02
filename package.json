@@ -16,7 +16,8 @@
     "db:migrate": "prisma migrate dev",
     "db:seed": "node prisma/seed.js",
     "mock:triage": "node mock-triage/server.js",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "docs:lint": "redocly lint src/docs/openapi.yaml"
   },
   "nodemonConfig": {
     "watch": [
@@ -59,6 +60,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@jest/globals": "^30.5.2",
+    "@redocly/cli": "^2.86.0",
     "eslint": "^10.16.0",
     "eslint-config-prettier": "^10.1.9",
     "globals": "^17.14.0",

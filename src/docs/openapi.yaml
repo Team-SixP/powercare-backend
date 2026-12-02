@@ -1,17 +1,119 @@
 openapi: 3.0.3
 info:
   title: PowerCare NG API
-  version: 0.1.0
-  description: Know the fault. Spot the danger. Prevent the repeat.
+  version: 0.2.0
+  description: |
+    Electrical fault reporting for Nigerian estates. **Know the fault. Spot the danger. Prevent the repeat.**
+
+    This document is the contract between the backend and the frontend. Endpoints marked
+    **Later** are planned but not part of the MVP.
+
+    ## Conventions
+    - All routes live under `/api/v1`. Public (no-login) QR routes are under `/api/v1/public`.
+    - Success: `{ "data": ... }`, or `{ "data": [...], "meta": { page, pageSize, total, totalPages } }` for lists.
+      Lists accept `?page=1&pageSize=20` (max 100).
+    - Errors: `{ "error": { "code", "message", "details"? } }`. Use `code` in the frontend, not `message`.
+    - IDs are UUIDs. Dates are ISO 8601 in UTC. Every response has an `X-Request-Id` header.
+    - Public references: reports `PCN-000123`, incidents `INC-000045`.
+
+    ## Authentication
+    1. `POST /auth/login` returns an **access token** (15 min) in the body and sets the **refresh token**
+       as an `HttpOnly` cookie (`pc_refresh`, `Path=/api/v1`, `Secure`, `SameSite=None`, 7 days).
+    2. Send `Authorization: Bearer <accessToken>` on every call. Keep the access token in memory only.
+    3. When a call returns `401 TOKEN_EXPIRED`, call `POST /auth/refresh` to get a new access token
+       (the cookie rotates), then retry once.
+    4. The browser must send cookies: Axios `withCredentials: true`, `EventSource(url, { withCredentials: true })`.
+
+    Residents do **not** log in: they report through a QR code and track with a reference + tracking code.
+
+    ## Roles
+    | Role | Can do |
+    | --- | --- |
+    | ADMIN | Everything, on every estate. Creates estates and staff accounts. |
+    | MANAGER | Everything inside the estates they are linked to. |
+    | TECHNICIAN | Sees reports and incidents in their estates, works on their own jobs, confirms severity. |
+
+    Staff only see estates they are linked to (`403 FORBIDDEN` otherwise; `404` for single items).
+
+    ## Status rules
+    `REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED`, one step at a time. Anything else is
+    `409 INVALID_STATUS_TRANSITION`. Creating a job moves the target to ASSIGNED, starting it to
+    IN_PROGRESS, completing it to RESOLVED. Resolving an incident resolves all its reports.
+    A report that belongs to an incident follows the incident (`409 REPORT_MANAGED_BY_INCIDENT`).
+
+    ## AI suggests, humans decide
+    `isPotentiallyDangerous` comes from instant keyword rules. `triage` is the AI's suggestion and may be
+    `PENDING` or `FAILED`. `confirmedSeverity` is only ever set by a manager or technician.
+
+    ## Error codes
+    | HTTP | code | When |
+    | --- | --- | --- |
+    | 400 | VALIDATION_ERROR | Body, query or path is invalid (`details` lists each field) |
+    | 400 | INVALID_JSON | Body is not valid JSON |
+    | 401 | UNAUTHORIZED | No or invalid token / cookie |
+    | 401 | TOKEN_EXPIRED | Access token expired: refresh and retry |
+    | 401 | INVALID_CREDENTIALS | Wrong email or password |
+    | 403 | ACCOUNT_DISABLED | The account was deactivated |
+    | 403 | FORBIDDEN | Role or estate not allowed |
+    | 404 | NOT_FOUND | Item does not exist or is not visible to you |
+    | 404 | QR_NOT_FOUND | Unknown QR code |
+    | 404 | TRACKING_NOT_FOUND | Reference and tracking code do not match |
+    | 409 | INVALID_STATUS_TRANSITION | Status move not allowed |
+    | 409 | REPORT_MANAGED_BY_INCIDENT | Change the incident instead |
+    | 409 | TARGET_ALREADY_ASSIGNED | The incident / report already has an active job |
+    | 409 | TECHNICIAN_NOT_IN_ESTATE | Technician is not linked to that estate |
+    | 409 | EMAIL_TAKEN | Email already used |
+    | 409 | ALREADY_EXISTS | Building name / unit label already used |
+    | 413 | FILE_TOO_LARGE | A photo is over 5 MB |
+    | 413 | PAYLOAD_TOO_LARGE | Request body too large |
+    | 415 | UNSUPPORTED_FILE_TYPE | Photo is not JPEG, PNG or WebP |
+    | 400 | TOO_MANY_PHOTOS | More than 4 photos |
+    | 429 | RATE_LIMITED | Too many requests |
+    | 500 | INTERNAL_ERROR | Unexpected error |
+    | 503 | DB_UNAVAILABLE | Database unreachable |
 servers:
   - url: /api/v1
+    description: This server
+  - url: https://powercare-api.onrender.com/api/v1
+    description: Production
+security:
+  - bearerAuth: []
 tags:
   - name: System
+    description: Health check.
+  - name: Auth
+    description: Staff login. Residents never log in.
+  - name: Public
+    description: No login. Used by residents through QR codes. Rate-limited.
+  - name: Estates
+    description: Estates, their settings and staff.
+  - name: Buildings & units
+    description: Buildings, flats, their QR codes and maintenance history.
+  - name: Users
+    description: Staff accounts.
+  - name: Reports
+    description: What residents send. Never deleted or merged.
+  - name: Incidents
+    description: Groups of related reports made by the system.
+  - name: Assignments
+    description: Technician jobs. Completed jobs are the maintenance history.
+  - name: Recurrence alerts
+    description: Same flat, same kind of fault, too often.
+  - name: Notifications
+    description: In-app notifications (also sent by email).
+  - name: Realtime
+    description: Live updates for the status board and manager alerts.
+  - name: Analytics
+    description: Dashboard figures.
+  - name: Later
+    description: Planned after the MVP (resident accounts). Shape may change.
 paths:
   /health:
     get:
       tags: [System]
+      operationId: getHealth
       summary: API and database health check
+      security: []
       responses:
         '200':
           description: API is up and the database answers
@@ -23,32 +125,3270 @@ paths:
                   data:
                     $ref: '#/components/schemas/Health'
         '503':
-          description: Database is unreachable
+          $ref: '#/components/responses/ServiceUnavailable'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  # ───────────────────────────── Auth ─────────────────────────────
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Log in (staff)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Logged in. The refresh token is set as a cookie.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-components:
-  schemas:
-    Health:
-      type: object
-      properties:
-        status: { type: string, example: ok }
-        db: { type: string, example: up }
-        dbLatencyMs: { type: integer, example: 4 }
-        uptimeSeconds: { type: integer, example: 120 }
-        commit:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/InvalidCredentials'
+        '403':
+          $ref: '#/components/responses/AccountDisabled'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Get a new access token
+      description: Uses the `pc_refresh` cookie. The cookie is replaced (rotated) on every call.
+      security:
+        - refreshCookie: []
+      responses:
+        '200':
+          description: New access token. A new refresh cookie is set.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Log out
+      description: Revokes the refresh token and clears the cookie. Always succeeds.
+      security:
+        - refreshCookie: []
+        - {}
+      responses:
+        '204':
+          description: Logged out
+          headers:
+            Set-Cookie:
+              description: Clears the refresh cookie
+              schema:
+                type: string
+                example: pc_refresh=; Path=/api/v1; HttpOnly; Secure; SameSite=None; Max-Age=0
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getMe
+      summary: The logged-in user
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Public (QR) ─────────────────────────────
+  /public/meta:
+    get:
+      tags: [Public]
+      operationId: getMeta
+      summary: Choice lists and upload limits
+      description: Use this to fill dropdowns and labels instead of hard-coding them.
+      security: []
+      responses:
+        '200':
+          description: Choice lists with display labels
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Meta'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /public/qr/{qrToken}:
+    get:
+      tags: [Public]
+      operationId: resolveQrCode
+      summary: Find the place behind a QR code
+      description: Called when a resident opens the QR link. Shows where the report will be filed.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/QrToken'
+      responses:
+        '200':
+          description: The building or flat for this QR code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PublicLocation'
+        '404':
+          $ref: '#/components/responses/QrNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /public/reports:
+    post:
+      tags: [Public]
+      operationId: createPublicReport
+      summary: Report a fault (resident, via QR code)
+      description: |
+        Send as `multipart/form-data`. Photos are optional: up to 4, JPEG/PNG/WebP, 5 MB each.
+
+        The response contains the **tracking code once only**. Show it clearly and ask the resident
+        to save it with the reference. If `isPotentiallyDangerous` is true, show `safetyAdvice` prominently.
+      security: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PublicReportCreate'
+            encoding:
+              photos:
+                contentType: image/jpeg, image/png, image/webp
+      responses:
+        '201':
+          description: Report received
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PublicReportReceipt'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/QrNotFound'
+        '413':
+          $ref: '#/components/responses/FileTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedFileType'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /public/reports/track:
+    post:
+      tags: [Public]
+      operationId: trackPublicReport
+      summary: Track a report (resident)
+      description: POST, not GET, so the tracking code never appears in URLs or logs.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackRequest'
+      responses:
+        '200':
+          description: Current status of the report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PublicReportStatus'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/TrackingNotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  # ───────────────────────────── Estates ─────────────────────────────
+  /estates:
+    get:
+      tags: [Estates]
+      operationId: listEstates
+      summary: List estates you can see
+      description: Admins see all estates; managers and technicians see the estates they are linked to.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Estates
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Estate'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Estates]
+      operationId: createEstate
+      summary: Create an estate (admin)
+      description: Default detection settings are created with it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EstateCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Estate'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /estates/{estateId}:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+    get:
+      tags: [Estates]
+      operationId: getEstate
+      summary: Get an estate
+      responses:
+        '200':
+          description: Estate
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Estate'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Estates]
+      operationId: updateEstate
+      summary: Update an estate (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EstateUpdate'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Estate'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /estates/{estateId}/settings:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+    get:
+      tags: [Estates]
+      operationId: getEstateSettings
+      summary: Detection settings
+      responses:
+        '200':
+          description: Settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/EstateSettings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Estates]
+      operationId: updateEstateSettings
+      summary: Change detection settings (manager, admin)
+      description: Send only the fields to change. Applies to reports received from now on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EstateSettingsUpdate'
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/EstateSettings'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /estates/{estateId}/staff:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+    get:
+      tags: [Estates]
+      operationId: listEstateStaff
+      summary: Managers and technicians linked to an estate
+      parameters:
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [MANAGER, TECHNICIAN]
+      responses:
+        '200':
+          description: Staff
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Estates]
+      operationId: addEstateStaff
+      summary: Link a staff member to an estate (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                  example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+      responses:
+        '204':
+          description: Linked (or already linked)
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /estates/{estateId}/staff/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+      - $ref: '#/components/parameters/UserId'
+    delete:
+      tags: [Estates]
+      operationId: removeEstateStaff
+      summary: Unlink a staff member from an estate (admin)
+      responses:
+        '204':
+          description: Unlinked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /estates/{estateId}/technicians:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+    get:
+      tags: [Estates]
+      operationId: listEstateTechnicians
+      summary: Technicians to choose from when assigning a job
+      description: Active technicians linked to the estate, with how many open jobs each has.
+      responses:
+        '200':
+          description: Technicians
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TechnicianOption'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Buildings & units ─────────────────────────────
+  /estates/{estateId}/buildings:
+    parameters:
+      - $ref: '#/components/parameters/EstateId'
+    get:
+      tags: [Buildings & units]
+      operationId: listBuildings
+      summary: Buildings in an estate
+      responses:
+        '200':
+          description: Buildings, sorted by name
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Building'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Buildings & units]
+      operationId: createBuilding
+      summary: Add a building (manager, admin)
+      description: A random QR token is generated for common-area reports.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BuildingCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Building'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/AlreadyExists'
+  /buildings/{buildingId}/units:
+    parameters:
+      - $ref: '#/components/parameters/BuildingId'
+    get:
+      tags: [Buildings & units]
+      operationId: listUnits
+      summary: Flats in a building
+      responses:
+        '200':
+          description: Units, sorted by label
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Unit'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Buildings & units]
+      operationId: createUnit
+      summary: Add a flat (manager, admin)
+      description: A random QR token is generated for the flat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UnitCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Unit'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AlreadyExists'
+  /buildings/{buildingId}/qr:
+    parameters:
+      - $ref: '#/components/parameters/BuildingId'
+    get:
+      tags: [Buildings & units]
+      operationId: getBuildingQrCode
+      summary: Printable QR code for a building (common areas)
+      parameters:
+        - $ref: '#/components/parameters/QrFormat'
+      responses:
+        '200':
+          $ref: '#/components/responses/QrImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /units/{unitId}/qr:
+    parameters:
+      - $ref: '#/components/parameters/UnitId'
+    get:
+      tags: [Buildings & units]
+      operationId: getUnitQrCode
+      summary: Printable QR code for a flat
+      parameters:
+        - $ref: '#/components/parameters/QrFormat'
+      responses:
+        '200':
+          $ref: '#/components/responses/QrImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /units/{unitId}/history:
+    parameters:
+      - $ref: '#/components/parameters/UnitId'
+    get:
+      tags: [Buildings & units]
+      operationId: getUnitHistory
+      summary: Maintenance history of a flat
+      description: All reports, jobs and recurrence alerts for the flat, newest first.
+      responses:
+        '200':
+          description: History
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/UnitHistory'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Users ─────────────────────────────
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      summary: List staff accounts (admin)
+      parameters:
+        - name: role
+          in: query
+          schema:
+            $ref: '#/components/schemas/StaffRole'
+        - name: estateId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          description: Matches name or email
+          schema:
+            type: string
+            example: chidi
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/User'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Users]
+      operationId: createUser
+      summary: Create a staff account (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/EmailTaken'
+  /users/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      tags: [Users]
+      operationId: getUser
+      summary: Get a staff account (admin)
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Users]
+      operationId: updateUser
+      summary: Update or deactivate a staff account (admin)
+      description: 'Deactivating (`isActive: false`) also logs the user out everywhere.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Reports ─────────────────────────────
+  /reports:
+    get:
+      tags: [Reports]
+      operationId: listReports
+      summary: List reports
+      description: Newest first. Dangerous, unresolved reports can be pulled with `dangerous=true&status=REPORTED`.
+      parameters:
+        - $ref: '#/components/parameters/EstateIdQuery'
+        - name: buildingId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: unitId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: One or more, comma-separated
+          schema:
+            type: string
+            example: REPORTED,ASSIGNED
+        - name: category
+          in: query
+          schema:
+            $ref: '#/components/schemas/FaultCategory'
+        - name: dangerous
+          in: query
+          schema:
+            type: boolean
+        - name: incidentId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Reports
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReportSummary'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /reports/{reportId}:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    get:
+      tags: [Reports]
+      operationId: getReport
+      summary: Report details
+      description: Includes photos, the AI suggestion, status history and jobs.
+      responses:
+        '200':
+          description: Report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReportDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /reports/{reportId}/status:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    patch:
+      tags: [Reports]
+      operationId: updateReportStatus
+      summary: Move a report to the next status (manager, admin)
+      description: Usually not needed, as jobs move the status. Not allowed for reports inside an incident.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+      responses:
+        '200':
+          description: Updated report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReportDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
+  /reports/{reportId}/severity:
+    parameters:
+      - $ref: '#/components/parameters/ReportId'
+    patch:
+      tags: [Reports]
+      operationId: confirmReportSeverity
+      summary: Confirm the severity (manager, technician)
+      description: The human decision. The AI suggestion is kept separately and never copied here.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeverityUpdate'
+      responses:
+        '200':
+          description: Updated report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/ReportDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Incidents ─────────────────────────────
+  /incidents:
+    get:
+      tags: [Incidents]
+      operationId: listIncidents
+      summary: List incidents
+      description: Most recently active first (`lastReportedAt`). Use `status=REPORTED,ASSIGNED,IN_PROGRESS` for the status board.
+      parameters:
+        - $ref: '#/components/parameters/EstateIdQuery'
+        - name: buildingId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: One or more, comma-separated
+          schema:
+            type: string
+            example: REPORTED,ASSIGNED,IN_PROGRESS
+        - name: type
+          in: query
+          schema:
+            $ref: '#/components/schemas/IncidentType'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Incidents
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/IncidentSummary'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /incidents/{incidentId}:
+    parameters:
+      - $ref: '#/components/parameters/IncidentId'
+    get:
+      tags: [Incidents]
+      operationId: getIncident
+      summary: Incident details
+      description: Includes the linked reports, affected buildings and flats, jobs and history.
+      responses:
+        '200':
+          description: Incident
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /incidents/{incidentId}/type:
+    parameters:
+      - $ref: '#/components/parameters/IncidentId'
+    patch:
+      tags: [Incidents]
+      operationId: overrideIncidentType
+      summary: Correct the incident type (manager, admin)
+      description: Sets `typeSource` to `MANAGER`. The system will not change it afterwards.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type]
+              properties:
+                type:
+                  $ref: '#/components/schemas/IncidentType'
+      responses:
+        '200':
+          description: Updated incident
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /incidents/{incidentId}/status:
+    parameters:
+      - $ref: '#/components/parameters/IncidentId'
+    patch:
+      tags: [Incidents]
+      operationId: updateIncidentStatus
+      summary: Move an incident to the next status (manager, admin)
+      description: Moving to `RESOLVED` also resolves every linked report.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+      responses:
+        '200':
+          description: Updated incident
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
+  /incidents/{incidentId}/severity:
+    parameters:
+      - $ref: '#/components/parameters/IncidentId'
+    patch:
+      tags: [Incidents]
+      operationId: confirmIncidentSeverity
+      summary: Confirm the incident severity (manager, technician)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeverityUpdate'
+      responses:
+        '200':
+          description: Updated incident
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/IncidentDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Assignments ─────────────────────────────
+  /assignments:
+    get:
+      tags: [Assignments]
+      operationId: listAssignments
+      summary: List jobs (manager, admin)
+      parameters:
+        - $ref: '#/components/parameters/EstateIdQuery'
+        - name: technicianId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: state
+          in: query
+          schema:
+            $ref: '#/components/schemas/AssignmentState'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Assignment'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Assignments]
+      operationId: createAssignment
+      summary: Assign a technician (manager, admin)
+      description: |
+        Give **either** `incidentId` **or** `reportId`, never both. Moves the target to `ASSIGNED`.
+        To reassign, create a new job: the previous active job is closed (`isActive: false`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentCreate'
+      responses:
+        '201':
+          description: Job created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/AssignmentConflict'
+  /assignments/mine:
+    get:
+      tags: [Assignments]
+      operationId: listMyAssignments
+      summary: My jobs (technician)
+      parameters:
+        - name: state
+          in: query
+          description: Defaults to open jobs (ASSIGNED and IN_PROGRESS)
+          schema:
+            $ref: '#/components/schemas/AssignmentState'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Assignment'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /assignments/{assignmentId}:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    get:
+      tags: [Assignments]
+      operationId: getAssignment
+      summary: Job details
+      responses:
+        '200':
+          description: Job
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /assignments/{assignmentId}/start:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Assignments]
+      operationId: startAssignment
+      summary: Start work (the assigned technician)
+      description: Moves the target to `IN_PROGRESS`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note:
+                  type: string
+                  maxLength: 500
+                  example: On site, checking the main breaker.
+      responses:
+        '200':
+          description: Job started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
+  /assignments/{assignmentId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Assignments]
+      operationId: completeAssignment
+      summary: Finish work (the assigned technician)
+      description: Records what was done and moves the target (and an incident's reports) to `RESOLVED`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentComplete'
+      responses:
+        '200':
+          description: Job completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
+
+  # ───────────────────────────── Recurrence alerts ─────────────────────────────
+  /recurrence-alerts:
+    get:
+      tags: [Recurrence alerts]
+      operationId: listRecurrenceAlerts
+      summary: List recurrence alerts
+      parameters:
+        - $ref: '#/components/parameters/EstateIdQuery'
+        - name: status
+          in: query
+          description: Defaults to OPEN
+          schema:
+            $ref: '#/components/schemas/AlertStatus'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RecurrenceAlert'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /recurrence-alerts/{alertId}:
+    parameters:
+      - name: alertId
+        in: path
+        required: true
+        schema:
           type: string
-          nullable: true
-          description: Git commit of the running deploy (null outside Render)
-          example: 978a6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b
+          format: uuid
+    patch:
+      tags: [Recurrence alerts]
+      operationId: updateRecurrenceAlert
+      summary: Acknowledge, schedule an inspection or close (manager, admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecurrenceAlertUpdate'
+      responses:
+        '200':
+          description: Updated alert
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/RecurrenceAlert'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ───────────────────────────── Notifications ─────────────────────────────
+  /notifications:
+    get:
+      tags: [Notifications]
+      operationId: listNotifications
+      summary: My notifications
+      parameters:
+        - name: unread
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Notifications, newest first. `meta.unreadCount` is the badge number.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Notification'
+                  meta:
+                    allOf:
+                      - $ref: '#/components/schemas/PageMeta'
+                      - type: object
+                        properties:
+                          unreadCount:
+                            type: integer
+                            example: 3
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /notifications/{notificationId}/read:
+    parameters:
+      - name: notificationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Notifications]
+      operationId: markNotificationRead
+      summary: Mark one notification as read
+      responses:
+        '204':
+          description: Marked as read
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: markAllNotificationsRead
+      summary: Mark all my notifications as read
+      responses:
+        '204':
+          description: All marked as read
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Realtime ─────────────────────────────
+  /events:
+    get:
+      tags: [Realtime]
+      operationId: streamEvents
+      summary: Live updates (Server-Sent Events)
+      description: |
+        Open with `new EventSource('/api/v1/events?estateId=...', { withCredentials: true })`.
+        Authenticated with the refresh cookie because `EventSource` cannot send headers.
+        A comment line (`: ping`) is sent every 25 s to keep the connection open.
+
+        | event | data | Who receives it |
+        | --- | --- | --- |
+        | `report.created` | `ReportSummary` | Staff of the estate |
+        | `danger.flagged` | `ReportSummary` | Managers of the estate |
+        | `incident.updated` | `IncidentSummary` | Staff of the estate (status board) |
+        | `assignment.created` | `Assignment` | The technician and managers |
+        | `recurrence.alert` | `RecurrenceAlert` | Managers of the estate |
+        | `notification` | `Notification` | The person notified |
+      security:
+        - refreshCookie: []
+      parameters:
+        - name: estateId
+          in: query
+          description: Limit events to one estate (defaults to all of yours)
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: An open event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                example: |
+                  event: incident.updated
+                  id: 1733150000000
+                  data: {"id":"e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b","reference":"INC-000045","status":"ASSIGNED","reportCount":12}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ───────────────────────────── Analytics ─────────────────────────────
+  /analytics/summary:
+    get:
+      tags: [Analytics]
+      operationId: getAnalyticsSummary
+      summary: Dashboard figures (manager, admin)
+      parameters:
+        - name: estateId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        - name: from
+          in: query
+          description: Defaults to 30 days ago
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Defaults to now
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Figures for the period
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AnalyticsSummary'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ───────────────────────────── Later (resident accounts) ─────────────────────────────
+  /auth/register:
+    post:
+      tags: [Later]
+      operationId: registerResident
+      summary: 'Later: resident sign-up'
+      description: Not in the MVP. Residents report anonymously for now.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created and logged in
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/EmailTaken'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /me/reports:
+    get:
+      tags: [Later]
+      operationId: listMyReports
+      summary: 'Later: reports sent by the logged-in resident'
+      description: Not in the MVP.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: My reports
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PublicReportStatus'
+                  meta:
+                    $ref: '#/components/schemas/PageMeta'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token from `/auth/login` or `/auth/refresh` (valid 15 minutes).
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: pc_refresh
+      description: HttpOnly refresh cookie set by the server. The frontend never reads it.
+
+  headers:
+    SetRefreshCookie:
+      description: The refresh token cookie (HttpOnly, 7 days)
+      schema:
+        type: string
+        example: pc_refresh=2bq9Xk...; Path=/api/v1; HttpOnly; Secure; SameSite=None; Max-Age=604800
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    EstateId:
+      name: estateId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+    EstateIdQuery:
+      name: estateId
+      in: query
+      description: Limit to one estate (defaults to all estates you can see)
+      schema:
+        type: string
+        format: uuid
+        example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+    BuildingId:
+      name: buildingId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+    UnitId:
+      name: unitId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+    ReportId:
+      name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 9b4e2c18-3a5f-4d6e-8b7c-1a2b3c4d5e6f
+    IncidentId:
+      name: incidentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b
+    AssignmentId:
+      name: assignmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+        example: 4f5a6b7c-8d9e-4f0a-a1b2-c3d4e5f6a7b8
+    QrToken:
+      name: qrToken
+      in: path
+      required: true
+      description: The random code inside the QR link (never a database ID)
+      schema:
+        type: string
+        example: q7Hk2mPx9TzR4wLb
+    QrFormat:
+      name: format
+      in: query
+      schema:
+        type: string
+        enum: [png, svg]
+        default: png
+
+  responses:
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Request validation failed
+              details:
+                - path: description
+                  message: Too small, expected at least 10 characters
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: Authentication required
+    InvalidCredentials:
+      description: Email or password is incorrect
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INVALID_CREDENTIALS
+              message: Email or password is incorrect
+    AccountDisabled:
+      description: This account has been deactivated
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: ACCOUNT_DISABLED
+              message: This account has been deactivated
+    Forbidden:
+      description: You do not have access to this resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FORBIDDEN
+              message: You do not have access to this resource
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Not found
+    QrNotFound:
+      description: This QR code is not recognised
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: QR_NOT_FOUND
+              message: This QR code is not recognised
+    TrackingNotFound:
+      description: No report matches this reference and tracking code
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: TRACKING_NOT_FOUND
+              message: No report matches this reference and tracking code
+    StatusConflict:
+      description: Cannot move from REPORTED to RESOLVED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INVALID_STATUS_TRANSITION
+              message: Cannot move from REPORTED to RESOLVED
+    AssignmentConflict:
+      description: This incident already has an active job
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: TARGET_ALREADY_ASSIGNED
+              message: This incident already has an active job
+    AlreadyExists:
+      description: A building with this name already exists in the estate
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: ALREADY_EXISTS
+              message: A building with this name already exists in the estate
+    EmailTaken:
+      description: An account with this email already exists
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: EMAIL_TAKEN
+              message: An account with this email already exists
+    FileTooLarge:
+      description: Each photo must be 5 MB or smaller
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FILE_TOO_LARGE
+              message: Each photo must be 5 MB or smaller
+    UnsupportedFileType:
+      description: Photos must be JPEG, PNG or WebP
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: UNSUPPORTED_FILE_TYPE
+              message: Photos must be JPEG, PNG or WebP
+    RateLimited:
+      description: Too many requests, please try again later
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: RATE_LIMITED
+              message: Too many requests, please try again later
+    ServiceUnavailable:
+      description: Database is unreachable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: DB_UNAVAILABLE
+              message: Database is unreachable
+    QrImage:
+      description: QR code image that opens the public report page
+      content:
+        image/png:
+          schema:
+            type: string
+            format: binary
+        image/svg+xml:
+          schema:
+            type: string
+
+  schemas:
+    # ── Shared ──
     Error:
       type: object
+      required: [error]
       properties:
         error:
           type: object
           required: [code, message]
           properties:
-            code: { type: string, example: DB_UNAVAILABLE }
-            message: { type: string, example: Database is unreachable }
-            details: {}
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Request validation failed
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  path:
+                    type: string
+                    example: description
+                  message:
+                    type: string
+                    example: Too small, expected at least 10 characters
+    PageMeta:
+      type: object
+      required: [page, pageSize, total, totalPages]
+      properties:
+        page:
+          type: integer
+          example: 1
+        pageSize:
+          type: integer
+          example: 20
+        total:
+          type: integer
+          example: 57
+        totalPages:
+          type: integer
+          example: 3
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+        db:
+          type: string
+          example: up
+        dbLatencyMs:
+          type: integer
+          example: 4
+        uptimeSeconds:
+          type: integer
+          example: 120
+        commit:
+          type: string
+          nullable: true
+          description: Git commit of the running deploy (null outside Render)
+          example: 1bd4e6e2c0a5d3f4b6e8a9c1d2e3f4a5b6c7d8e9
+    PersonRef:
+      type: object
+      nullable: true
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f
+        fullName:
+          type: string
+          example: Amaka Obi
+
+    # ── Choice lists ──
+    Role:
+      type: string
+      enum: [RESIDENT, MANAGER, TECHNICIAN, ADMIN]
+      example: MANAGER
+    StaffRole:
+      type: string
+      enum: [MANAGER, TECHNICIAN, ADMIN]
+      example: TECHNICIAN
+    FaultCategory:
+      type: string
+      enum:
+        [
+          NO_POWER,
+          PARTIAL_POWER,
+          VOLTAGE_FLUCTUATION,
+          SOCKET,
+          LIGHTING,
+          SWITCH,
+          BREAKER_TRIPPING,
+          METER,
+          WIRING,
+          SPARKS_OR_SMOKE,
+          OTHER,
+        ]
+      example: NO_POWER
+    WorkStatus:
+      type: string
+      enum: [REPORTED, ASSIGNED, IN_PROGRESS, RESOLVED]
+      example: REPORTED
+    Severity:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, CRITICAL]
+      example: HIGH
+    IncidentType:
+      type: string
+      enum: [GRID_OUTAGE, BUILDING_FAULT, UNIT_FAULT, UNKNOWN]
+      example: BUILDING_FAULT
+    TriageStatus:
+      type: string
+      enum: [PENDING, COMPLETED, FAILED]
+      example: COMPLETED
+    AlertStatus:
+      type: string
+      enum: [OPEN, ACKNOWLEDGED, INSPECTION_SCHEDULED, CLOSED]
+      example: OPEN
+    NotificationType:
+      type: string
+      enum:
+        [
+          NEW_REPORT,
+          DANGER_FLAG,
+          INCIDENT_CREATED,
+          INCIDENT_UPDATED,
+          ASSIGNMENT,
+          RECURRENCE_ALERT,
+          STATUS_CHANGE,
+        ]
+      example: DANGER_FLAG
+    AssignmentState:
+      type: string
+      description: '`ASSIGNED` = not started, `IN_PROGRESS` = started, `COMPLETED` = work done, `REASSIGNED` = replaced by a newer job'
+      enum: [ASSIGNED, IN_PROGRESS, COMPLETED, REASSIGNED]
+      example: ASSIGNED
+    Option:
+      type: object
+      properties:
+        value:
+          type: string
+          example: NO_POWER
+        label:
+          type: string
+          example: No power
+    Meta:
+      type: object
+      properties:
+        faultCategories:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/Option'
+              - type: object
+                properties:
+                  isOutage:
+                    type: boolean
+                    description: Outage-type faults can be grouped into building / grid incidents
+                    example: true
+          example:
+            - { value: NO_POWER, label: No power, isOutage: true }
+            - { value: PARTIAL_POWER, label: Partial power, isOutage: true }
+            - { value: VOLTAGE_FLUCTUATION, label: Voltage fluctuation, isOutage: true }
+            - { value: SOCKET, label: Socket, isOutage: false }
+            - { value: LIGHTING, label: Lighting, isOutage: false }
+            - { value: SWITCH, label: Switch, isOutage: false }
+            - { value: BREAKER_TRIPPING, label: Breaker keeps tripping, isOutage: false }
+            - { value: METER, label: Meter, isOutage: false }
+            - { value: WIRING, label: Wiring, isOutage: false }
+            - { value: SPARKS_OR_SMOKE, label: Sparks or smoke, isOutage: false }
+            - { value: OTHER, label: Other, isOutage: false }
+        workStatuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Option'
+          example:
+            - { value: REPORTED, label: Reported }
+            - { value: ASSIGNED, label: Assigned }
+            - { value: IN_PROGRESS, label: In progress }
+            - { value: RESOLVED, label: Resolved }
+        severities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Option'
+          example:
+            - { value: LOW, label: Low }
+            - { value: MEDIUM, label: Medium }
+            - { value: HIGH, label: High }
+            - { value: CRITICAL, label: Critical }
+        incidentTypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Option'
+          example:
+            - { value: GRID_OUTAGE, label: Grid outage }
+            - { value: BUILDING_FAULT, label: Building fault }
+            - { value: UNIT_FAULT, label: Single-flat fault }
+            - { value: UNKNOWN, label: Unknown }
+        alertStatuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Option'
+          example:
+            - { value: OPEN, label: Open }
+            - { value: ACKNOWLEDGED, label: Acknowledged }
+            - { value: INSPECTION_SCHEDULED, label: Inspection scheduled }
+            - { value: CLOSED, label: Closed }
+        uploads:
+          type: object
+          properties:
+            maxPhotos:
+              type: integer
+              example: 4
+            maxPhotoBytes:
+              type: integer
+              example: 5242880
+            allowedTypes:
+              type: array
+              items:
+                type: string
+              example: [image/jpeg, image/png, image/webp]
+
+    # ── Auth & users ──
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: amaka.obi@sunrise-estate.ng
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: correct-horse-battery
+    AuthSessionResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          required: [accessToken, expiresIn, user]
+          properties:
+            accessToken:
+              type: string
+              example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxYzJkIn0.sig
+            expiresIn:
+              type: integer
+              description: Seconds until the access token expires
+              example: 900
+            user:
+              $ref: '#/components/schemas/User'
+    User:
+      type: object
+      required: [id, fullName, email, role, isActive]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f
+        fullName:
+          type: string
+          example: Amaka Obi
+        email:
+          type: string
+          format: email
+          example: amaka.obi@sunrise-estate.ng
+        phone:
+          type: string
+          nullable: true
+          example: '+2348031234567'
+        role:
+          $ref: '#/components/schemas/Role'
+        isActive:
+          type: boolean
+          example: true
+        estates:
+          type: array
+          description: Estates the user is linked to (empty for admins, who see all)
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+                example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+              name:
+                type: string
+                example: Sunrise Estate
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-01T09:00:00Z'
+    UserCreate:
+      type: object
+      required: [fullName, email, role, password]
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+          example: Chidi Eze
+        email:
+          type: string
+          format: email
+          example: chidi.eze@sunrise-estate.ng
+        phone:
+          type: string
+          example: '+2348059876543'
+        role:
+          $ref: '#/components/schemas/StaffRole'
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: Initial password. Share it privately with the person.
+          example: temporary-pass-123
+        estateIds:
+          type: array
+          description: Estates to link the user to straight away
+          items:
+            type: string
+            format: uuid
+          example: [3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60]
+    UserUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+          example: Chidi Eze
+        phone:
+          type: string
+          nullable: true
+          example: '+2348059876543'
+        isActive:
+          type: boolean
+          example: false
+    TechnicianOption:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+        fullName:
+          type: string
+          example: Chidi Eze
+        phone:
+          type: string
+          nullable: true
+          example: '+2348059876543'
+        openJobs:
+          type: integer
+          description: Jobs not yet completed, to help spread the work
+          example: 2
+    RegisterRequest:
+      type: object
+      required: [fullName, email, password, unitQrToken]
+      properties:
+        fullName:
+          type: string
+          example: Tunde Bakare
+        email:
+          type: string
+          format: email
+          example: tunde.bakare@example.com
+        phone:
+          type: string
+          example: '+2348021112233'
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: my-secret-pass
+        unitQrToken:
+          type: string
+          description: Links the resident to their flat
+          example: q7Hk2mPx9TzR4wLb
+
+    # ── Places ──
+    Estate:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        name:
+          type: string
+          example: Sunrise Estate
+        address:
+          type: string
+          example: 12 Admiralty Way
+        city:
+          type: string
+          example: Lekki
+        state:
+          type: string
+          example: Lagos
+        buildingCount:
+          type: integer
+          example: 3
+        unitCount:
+          type: integer
+          example: 36
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-01T09:00:00Z'
+    EstateCreate:
+      type: object
+      required: [name, address, city, state]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+          example: Sunrise Estate
+        address:
+          type: string
+          example: 12 Admiralty Way
+        city:
+          type: string
+          example: Lekki
+        state:
+          type: string
+          example: Lagos
+    EstateUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          example: Sunrise Estate Phase 1
+        address:
+          type: string
+        city:
+          type: string
+        state:
+          type: string
+    EstateSettings:
+      type: object
+      properties:
+        groupingWindowMinutes:
+          type: integer
+          description: Reports this close together can join one incident
+          example: 30
+        recurrenceThreshold:
+          type: integer
+          description: Faults needed to raise a recurrence alert
+          example: 3
+        recurrenceWindowDays:
+          type: integer
+          description: …within this many days
+          example: 60
+        gridOutageMinBuildings:
+          type: integer
+          description: Buildings without power before suggesting a grid outage
+          example: 2
+    EstateSettingsUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        groupingWindowMinutes:
+          type: integer
+          minimum: 5
+          maximum: 240
+          example: 45
+        recurrenceThreshold:
+          type: integer
+          minimum: 2
+          maximum: 20
+          example: 3
+        recurrenceWindowDays:
+          type: integer
+          minimum: 7
+          maximum: 365
+          example: 60
+        gridOutageMinBuildings:
+          type: integer
+          minimum: 2
+          maximum: 50
+          example: 2
+    Building:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+        estateId:
+          type: string
+          format: uuid
+          example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        name:
+          type: string
+          example: Block B
+        unitCount:
+          type: integer
+          example: 12
+        qrToken:
+          type: string
+          description: Random code printed in the building's common-area QR code
+          example: b3Rt8vQw1ZxK6nMa
+        reportUrl:
+          type: string
+          format: uri
+          description: The link inside the QR code
+          example: https://powercare.example.com/report/b3Rt8vQw1ZxK6nMa
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-01T09:05:00Z'
+    BuildingCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          example: Block B
+    Unit:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b
+        buildingId:
+          type: string
+          format: uuid
+          example: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+        label:
+          type: string
+          example: 4B
+        qrToken:
+          type: string
+          example: q7Hk2mPx9TzR4wLb
+        reportUrl:
+          type: string
+          format: uri
+          example: https://powercare.example.com/report/q7Hk2mPx9TzR4wLb
+        openReportCount:
+          type: integer
+          example: 1
+        hasOpenRecurrenceAlert:
+          type: boolean
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-01T09:06:00Z'
+    UnitCreate:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 20
+          example: 4B
+    LocationRef:
+      type: object
+      properties:
+        estateId:
+          type: string
+          format: uuid
+          example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        estateName:
+          type: string
+          example: Sunrise Estate
+        buildingId:
+          type: string
+          format: uuid
+          example: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+        buildingName:
+          type: string
+          example: Block B
+        unitId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Null for common-area reports
+          example: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b
+        unitLabel:
+          type: string
+          nullable: true
+          example: 4B
+
+    # ── Public (residents) ──
+    PublicLocation:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [UNIT, BUILDING]
+          description: '`BUILDING` = common-area QR (lobby, stairwell)'
+          example: UNIT
+        estateName:
+          type: string
+          example: Sunrise Estate
+        buildingName:
+          type: string
+          example: Block B
+        unitLabel:
+          type: string
+          nullable: true
+          example: 4B
+    PublicReportCreate:
+      type: object
+      required: [qrToken, category, description]
+      properties:
+        qrToken:
+          type: string
+          example: q7Hk2mPx9TzR4wLb
+        category:
+          $ref: '#/components/schemas/FaultCategory'
+        description:
+          type: string
+          minLength: 10
+          maxLength: 2000
+          example: No light in the whole flat since 7pm. Neighbours also affected.
+        reporterName:
+          type: string
+          maxLength: 100
+          example: Tunde
+        reporterPhone:
+          type: string
+          description: Optional, so the technician can call. Nigerian numbers, e.g. 08031234567 or +2348031234567.
+          example: '08031234567'
+        photos:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+            format: binary
+    PublicReportReceipt:
+      type: object
+      properties:
+        reference:
+          type: string
+          example: PCN-000123
+        trackingCode:
+          type: string
+          description: Shown only once. The resident needs it with the reference to track the report.
+          example: K7P-29Q
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        isPotentiallyDangerous:
+          type: boolean
+          example: false
+        safetyAdvice:
+          type: array
+          description: Shown when the report looks dangerous
+          items:
+            type: string
+          example: []
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:04:11Z'
+    TrackRequest:
+      type: object
+      required: [reference, trackingCode]
+      properties:
+        reference:
+          type: string
+          pattern: '^PCN-\d{6}$'
+          example: PCN-000123
+        trackingCode:
+          type: string
+          example: K7P-29Q
+    PublicReportStatus:
+      type: object
+      description: What a resident may see. No staff names or phone numbers.
+      properties:
+        reference:
+          type: string
+          example: PCN-000123
+        category:
+          $ref: '#/components/schemas/FaultCategory'
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        buildingName:
+          type: string
+          example: Block B
+        unitLabel:
+          type: string
+          nullable: true
+          example: 4B
+        isPotentiallyDangerous:
+          type: boolean
+          example: false
+        incident:
+          type: object
+          nullable: true
+          description: Set when the report is part of a wider problem
+          properties:
+            reference:
+              type: string
+              example: INC-000045
+            title:
+              type: string
+              example: Power outage — Block B
+            status:
+              $ref: '#/components/schemas/WorkStatus'
+            reportCount:
+              type: integer
+              example: 12
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              status:
+                $ref: '#/components/schemas/WorkStatus'
+              at:
+                type: string
+                format: date-time
+          example:
+            - { status: REPORTED, at: '2026-12-02T19:04:11Z' }
+            - { status: ASSIGNED, at: '2026-12-02T19:20:40Z' }
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:04:11Z'
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+
+    # ── Reports ──
+    ReportSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 9b4e2c18-3a5f-4d6e-8b7c-1a2b3c4d5e6f
+        reference:
+          type: string
+          example: PCN-000123
+        category:
+          $ref: '#/components/schemas/FaultCategory'
+        description:
+          type: string
+          example: No light in the whole flat since 7pm. Neighbours also affected.
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        channel:
+          type: string
+          enum: [QR, WEB]
+          example: QR
+        location:
+          $ref: '#/components/schemas/LocationRef'
+        isPotentiallyDangerous:
+          type: boolean
+          example: false
+        keywordFlags:
+          type: array
+          description: Warning words found by the instant keyword check
+          items:
+            type: string
+          example: []
+        confirmedSeverity:
+          type: string
+          nullable: true
+          enum: [LOW, MEDIUM, HIGH, CRITICAL, null]
+          description: Set by a manager or technician. Null until confirmed.
+          example: null
+        triageStatus:
+          $ref: '#/components/schemas/TriageStatus'
+        suggestedSeverity:
+          type: string
+          nullable: true
+          enum: [LOW, MEDIUM, HIGH, CRITICAL, null]
+          description: The AI's suggestion (advice only)
+          example: MEDIUM
+        incident:
+          type: object
+          nullable: true
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b
+            reference:
+              type: string
+              example: INC-000045
+        photoCount:
+          type: integer
+          example: 1
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:04:11Z'
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+    ReportDetail:
+      allOf:
+        - $ref: '#/components/schemas/ReportSummary'
+        - type: object
+          properties:
+            reporterName:
+              type: string
+              nullable: true
+              example: Tunde
+            reporterPhone:
+              type: string
+              nullable: true
+              example: '08031234567'
+            photos:
+              type: array
+              items:
+                $ref: '#/components/schemas/Photo'
+            triage:
+              $ref: '#/components/schemas/TriageResult'
+            severityConfirmedBy:
+              $ref: '#/components/schemas/PersonRef'
+            severityConfirmedAt:
+              type: string
+              format: date-time
+              nullable: true
+              example: null
+            statusHistory:
+              type: array
+              items:
+                $ref: '#/components/schemas/StatusChange'
+            assignments:
+              type: array
+              items:
+                $ref: '#/components/schemas/Assignment'
+    Photo:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 7c8d9e0f-1a2b-4c3d-d4e5-f6a7b8c9d0e1
+        url:
+          type: string
+          format: uri
+          example: https://res.cloudinary.com/powercare/image/upload/v1733166251/reports/pcn-000123-1.jpg
+        mimeType:
+          type: string
+          example: image/jpeg
+        sizeBytes:
+          type: integer
+          example: 812345
+    TriageResult:
+      type: object
+      description: The AI's suggestion. Advice only, never the official severity.
+      properties:
+        status:
+          $ref: '#/components/schemas/TriageStatus'
+        suggestedCategory:
+          type: string
+          nullable: true
+          enum:
+            [
+              NO_POWER,
+              PARTIAL_POWER,
+              VOLTAGE_FLUCTUATION,
+              SOCKET,
+              LIGHTING,
+              SWITCH,
+              BREAKER_TRIPPING,
+              METER,
+              WIRING,
+              SPARKS_OR_SMOKE,
+              OTHER,
+              null,
+            ]
+          example: NO_POWER
+        suggestedSeverity:
+          type: string
+          nullable: true
+          enum: [LOW, MEDIUM, HIGH, CRITICAL, null]
+          example: MEDIUM
+        dangerFlags:
+          type: array
+          items:
+            type: string
+          example: []
+        confidence:
+          type: number
+          nullable: true
+          minimum: 0
+          maximum: 1
+          example: 0.82
+        modelVersion:
+          type: string
+          nullable: true
+          example: powercare-triage-1.0
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: '2026-12-02T19:04:13Z'
+    StatusChange:
+      type: object
+      properties:
+        fromStatus:
+          type: string
+          nullable: true
+          enum: [REPORTED, ASSIGNED, IN_PROGRESS, RESOLVED, null]
+          example: REPORTED
+        toStatus:
+          $ref: '#/components/schemas/WorkStatus'
+        changedBy:
+          $ref: '#/components/schemas/PersonRef'
+        note:
+          type: string
+          nullable: true
+          example: Assigned to Chidi Eze
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:20:40Z'
+    StatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        note:
+          type: string
+          maxLength: 500
+          example: Confirmed fixed with the resident by phone.
+    SeverityUpdate:
+      type: object
+      required: [severity]
+      properties:
+        severity:
+          $ref: '#/components/schemas/Severity'
+        note:
+          type: string
+          maxLength: 500
+          example: Burn marks on the socket; isolated the circuit.
+
+    # ── Incidents ──
+    IncidentSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b
+        reference:
+          type: string
+          example: INC-000045
+        title:
+          type: string
+          example: Power outage — Block B
+        type:
+          $ref: '#/components/schemas/IncidentType'
+        typeSource:
+          type: string
+          enum: [SYSTEM, MANAGER]
+          description: '`MANAGER` when a manager corrected the type'
+          example: SYSTEM
+        status:
+          $ref: '#/components/schemas/WorkStatus'
+        severity:
+          type: string
+          nullable: true
+          enum: [LOW, MEDIUM, HIGH, CRITICAL, null]
+          example: null
+        estateId:
+          type: string
+          format: uuid
+          example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        building:
+          type: object
+          nullable: true
+          description: Null when the incident spans buildings (grid outage)
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+            name:
+              type: string
+              example: Block B
+        reportCount:
+          type: integer
+          example: 12
+        affectedUnitCount:
+          type: integer
+          example: 9
+        hasDangerousReports:
+          type: boolean
+          example: false
+        firstReportedAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:02:05Z'
+        lastReportedAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:21:48Z'
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+    IncidentDetail:
+      allOf:
+        - $ref: '#/components/schemas/IncidentSummary'
+        - type: object
+          properties:
+            affectedBuildings:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+              example:
+                - { id: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d, name: Block B }
+            affectedUnits:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  label:
+                    type: string
+                  buildingName:
+                    type: string
+              example:
+                - { id: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b, label: 4B, buildingName: Block B }
+            reports:
+              type: array
+              items:
+                $ref: '#/components/schemas/ReportSummary'
+            classifiedBy:
+              $ref: '#/components/schemas/PersonRef'
+            classifiedAt:
+              type: string
+              format: date-time
+              nullable: true
+              example: null
+            statusHistory:
+              type: array
+              items:
+                $ref: '#/components/schemas/StatusChange'
+            assignments:
+              type: array
+              items:
+                $ref: '#/components/schemas/Assignment'
+
+    # ── Assignments ──
+    Assignment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 4f5a6b7c-8d9e-4f0a-a1b2-c3d4e5f6a7b8
+        state:
+          $ref: '#/components/schemas/AssignmentState'
+        target:
+          type: object
+          description: The job is for an incident or for a single report
+          properties:
+            kind:
+              type: string
+              enum: [INCIDENT, REPORT]
+              example: INCIDENT
+            id:
+              type: string
+              format: uuid
+              example: e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b
+            reference:
+              type: string
+              example: INC-000045
+            title:
+              type: string
+              example: Power outage — Block B
+            status:
+              $ref: '#/components/schemas/WorkStatus'
+            location:
+              $ref: '#/components/schemas/LocationRef'
+        technician:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+            fullName:
+              type: string
+              example: Chidi Eze
+            phone:
+              type: string
+              nullable: true
+              example: '+2348059876543'
+        assignedBy:
+          $ref: '#/components/schemas/PersonRef'
+        note:
+          type: string
+          nullable: true
+          example: Check the Block B feeder pillar first.
+        isActive:
+          type: boolean
+          example: true
+        assignedAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:20:40Z'
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        workDone:
+          type: string
+          nullable: true
+          example: null
+    AssignmentCreate:
+      description: Exactly one of `incidentId` or `reportId`.
+      oneOf:
+        - type: object
+          title: For an incident
+          required: [incidentId, technicianId]
+          properties:
+            incidentId:
+              type: string
+              format: uuid
+              example: e5d3b2a1-7c6f-4e8d-9b0a-3c4d5e6f7a8b
+            technicianId:
+              type: string
+              format: uuid
+              example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+            note:
+              type: string
+              maxLength: 500
+              example: Check the Block B feeder pillar first.
+          additionalProperties: false
+        - type: object
+          title: For a single report
+          required: [reportId, technicianId]
+          properties:
+            reportId:
+              type: string
+              format: uuid
+              example: 9b4e2c18-3a5f-4d6e-8b7c-1a2b3c4d5e6f
+            technicianId:
+              type: string
+              format: uuid
+              example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+            note:
+              type: string
+              maxLength: 500
+          additionalProperties: false
+    AssignmentComplete:
+      type: object
+      required: [workDone]
+      properties:
+        workDone:
+          type: string
+          minLength: 5
+          maxLength: 2000
+          example: Replaced the burnt 63A fuse on the Block B feeder pillar. Power restored to all flats.
+
+    # ── Unit history ──
+    UnitHistory:
+      type: object
+      properties:
+        unit:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b
+            label:
+              type: string
+              example: 4B
+            buildingName:
+              type: string
+              example: Block B
+            estateName:
+              type: string
+              example: Sunrise Estate
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReportSummary'
+        jobs:
+          type: array
+          description: Completed and open jobs that covered this flat
+          items:
+            $ref: '#/components/schemas/Assignment'
+        recurrenceAlerts:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecurrenceAlert'
+
+    # ── Recurrence alerts ──
+    RecurrenceAlert:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 5a6b7c8d-9e0f-4a1b-b2c3-d4e5f6a7b8c9
+        unit:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+              example: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b
+            label:
+              type: string
+              example: 2A
+            buildingName:
+              type: string
+              example: Block A
+        category:
+          $ref: '#/components/schemas/FaultCategory'
+        occurrenceCount:
+          type: integer
+          example: 3
+        threshold:
+          type: integer
+          example: 3
+        windowDays:
+          type: integer
+          example: 60
+        firstOccurrenceAt:
+          type: string
+          format: date-time
+          example: '2026-10-14T08:30:00Z'
+        lastOccurrenceAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T18:45:00Z'
+        status:
+          $ref: '#/components/schemas/AlertStatus'
+        acknowledgedBy:
+          $ref: '#/components/schemas/PersonRef'
+        acknowledgedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T18:45:02Z'
+    RecurrenceAlertUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ACKNOWLEDGED, INSPECTION_SCHEDULED, CLOSED]
+          example: INSPECTION_SCHEDULED
+        note:
+          type: string
+          maxLength: 500
+          example: Electrician to inspect the flat's wiring on Friday.
+
+    # ── Notifications ──
+    Notification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 6b7c8d9e-0f1a-4b2c-c3d4-e5f6a7b8c9d0
+        type:
+          $ref: '#/components/schemas/NotificationType'
+        title:
+          type: string
+          example: Danger flagged in Flat 4B
+        body:
+          type: string
+          example: 'PCN-000124: "socket sparking and burning smell"'
+        data:
+          type: object
+          description: IDs for opening the related page
+          properties:
+            reportId:
+              type: string
+              format: uuid
+            incidentId:
+              type: string
+              format: uuid
+            assignmentId:
+              type: string
+              format: uuid
+            alertId:
+              type: string
+              format: uuid
+          example:
+            reportId: 9b4e2c18-3a5f-4d6e-8b7c-1a2b3c4d5e6f
+        readAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T19:10:02Z'
+
+    # ── Analytics ──
+    AnalyticsSummary:
+      type: object
+      properties:
+        estateId:
+          type: string
+          format: uuid
+          example: 3f6c2a10-8b1e-4c2d-9a7e-1b2c3d4e5f60
+        from:
+          type: string
+          format: date-time
+          example: '2026-11-02T00:00:00Z'
+        to:
+          type: string
+          format: date-time
+          example: '2026-12-02T23:59:59Z'
+        totals:
+          type: object
+          properties:
+            reports:
+              type: integer
+              example: 57
+            openReports:
+              type: integer
+              example: 14
+            incidents:
+              type: integer
+              example: 9
+            openIncidents:
+              type: integer
+              example: 2
+            dangerousOpen:
+              type: integer
+              example: 1
+            openRecurrenceAlerts:
+              type: integer
+              example: 2
+        averageResolutionHours:
+          type: number
+          nullable: true
+          example: 6.4
+        byCategory:
+          type: array
+          items:
+            type: object
+            properties:
+              category:
+                $ref: '#/components/schemas/FaultCategory'
+              count:
+                type: integer
+          example:
+            - { category: NO_POWER, count: 31 }
+            - { category: SOCKET, count: 9 }
+            - { category: SPARKS_OR_SMOKE, count: 2 }
+        byStatus:
+          type: array
+          items:
+            type: object
+            properties:
+              status:
+                $ref: '#/components/schemas/WorkStatus'
+              count:
+                type: integer
+          example:
+            - { status: REPORTED, count: 6 }
+            - { status: ASSIGNED, count: 5 }
+            - { status: IN_PROGRESS, count: 3 }
+            - { status: RESOLVED, count: 43 }
+        hotspots:
+          type: array
+          description: Flats with the most reports in the period
+          items:
+            type: object
+            properties:
+              unitId:
+                type: string
+                format: uuid
+              unitLabel:
+                type: string
+              buildingName:
+                type: string
+              reportCount:
+                type: integer
+          example:
+            - {
+                unitId: c2e8f1a4-6b3d-4e5f-9a1b-2c3d4e5f6a7b,
+                unitLabel: 2A,
+                buildingName: Block A,
+                reportCount: 4,
+              }
+        reportsPerDay:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+              count:
+                type: integer
+          example:
+            - { date: '2026-12-01', count: 3 }
+            - { date: '2026-12-02', count: 14 }
