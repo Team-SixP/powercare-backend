@@ -2624,6 +2624,10 @@ components:
           items:
             type: string
           example: []
+        photoCount:
+          type: integer
+          description: Photos stored. Can be lower than the number sent if an upload failed; the report is still saved.
+          example: 1
         createdAt:
           type: string
           format: date-time
@@ -2638,6 +2642,8 @@ components:
           example: PCN-000123
         trackingCode:
           type: string
+          description: Case and dash are ignored (k7p29q works).
+          pattern: '^[A-Za-z0-9]{3}-?[A-Za-z0-9]{3}$'
           example: K7P-29Q
     PublicReportStatus:
       type: object
