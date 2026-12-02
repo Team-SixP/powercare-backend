@@ -23,6 +23,8 @@ info:
     3. When a call returns `401 TOKEN_EXPIRED`, call `POST /auth/refresh` to get a new access token
        (the cookie rotates), then retry once.
     4. The browser must send cookies: Axios `withCredentials: true`, `EventSource(url, { withCredentials: true })`.
+    5. Locally (`NODE_ENV=development`) the cookie is `SameSite=Lax` without `Secure`, so it works over http://localhost.
+    6. Login is limited to 10 failed attempts per IP per 15 minutes (`429 RATE_LIMITED`).
 
     Residents do **not** log in: they report through a QR code and track with a reference + tracking code.
 

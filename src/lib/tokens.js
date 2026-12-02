@@ -1,1 +1,66 @@
-// tokens: signs and verifies JWT access tokens; creates and hashes refresh tokens and resident tracking codes.
+// Access tokens (JWT), refresh tokens and random codes.
+import { createHash, randomBytes } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env.js';
+import { AppError } from './AppError.js';
+
+export const JWT_ISSUER = 'powercare-api';
+export const JWT_AUDIENCE = 'powercare-web';
+
+/**
+ * Signs a short-lived access token.
+ * @param {{ id: string, role: string }} user
+ * @returns {{ token: string, expiresIn: number }} expiresIn is in seconds
+ */
+export function signAccessToken(user) {
+  const token = jwt.sign({ role: user.role }, env.JWT_ACCESS_SECRET, {
+    algorithm: 'HS256',
+    subject: user.id,
+    issuer: JWT_ISSUER,
+    audience: JWT_AUDIENCE,
+    expiresIn: env.JWT_ACCESS_TTL,
+  });
+  const { iat, exp } = jwt.decode(token);
+  return { token, expiresIn: exp - iat };
+}
+
+/**
+ * Verifies an access token.
+ * @param {string} token
+ * @returns {{ id: string, role: string }}
+ * @throws {AppError} 401 TOKEN_EXPIRED or UNAUTHORIZED
+ */
+export function verifyAccessToken(token) {
+  try {
+    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET, {
+      algorithms: ['HS256'],
+      issuer: JWT_ISSUER,
+      audience: JWT_AUDIENCE,
+    });
+    return { id: payload.sub, role: payload.role };
+  } catch (err) {
+    if (err instanceof jwt.TokenExpiredError) {
+      throw new AppError(401, 'TOKEN_EXPIRED', 'Access token expired');
+    }
+    throw new AppError(401, 'UNAUTHORIZED', 'Invalid access token');
+  }
+}
+
+/** A new random refresh token (shown to the browser only as an HttpOnly cookie). */
+export function generateRefreshToken() {
+  return randomBytes(48).toString('base64url');
+}
+
+/**
+ * Hashes a high-entropy token for storage. SHA-256 is enough here because the token is
+ * random (unlike passwords, which use bcrypt).
+ * @param {string} token
+ */
+export function hashToken(token) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+/** A random, unguessable code for QR links (16 URL-safe characters). */
+export function generateQrToken() {
+  return randomBytes(12).toString('base64url');
+}

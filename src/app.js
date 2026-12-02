@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
 import YAML from 'yaml';
@@ -55,8 +56,10 @@ export function buildApp() {
     }),
   );
   app.use(helmet());
-  app.use(cors({ origin: corsOrigin }));
+  // credentials: the browser sends the refresh cookie cross-site (frontend and API on different hosts).
+  app.use(cors({ origin: corsOrigin, credentials: true }));
   app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
+  app.use(cookieParser());
 
   // Raw spec for tools (mock servers, client generators).
   app.get('/api/docs.json', (_req, res) => res.json(openApiDoc));

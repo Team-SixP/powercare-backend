@@ -16,5 +16,12 @@ const base = {
 /** General limiter for everything under /api/v1. */
 export const apiLimiter = rateLimit({ ...base, limit: env.RATE_LIMIT_MAX });
 
+/** Login limiter: only failed attempts count, per IP. */
+export const authLimiter = rateLimit({
+  ...base,
+  limit: env.AUTH_RATE_LIMIT_MAX,
+  skipSuccessfulRequests: true,
+});
+
 /** Stricter limiter for the no-auth QR endpoints under /api/v1/public. */
 export const publicLimiter = rateLimit({ ...base, limit: env.PUBLIC_RATE_LIMIT_MAX });
