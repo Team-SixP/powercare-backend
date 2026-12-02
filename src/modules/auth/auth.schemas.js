@@ -1,1 +1,7 @@
-// auth schemas: Zod schemas for the body, params and query of register, login, token refresh and logout.
+// auth schemas: Zod schemas for login.
+import { z } from 'zod';
+
+export const loginBody = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.email('must be a valid email address')),
+  password: z.string().min(1, 'is required').max(200),
+});

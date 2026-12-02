@@ -49,6 +49,7 @@ const schema = z.object({
   RATE_LIMIT_WINDOW_MS: positiveInt(15 * 60 * 1000),
   RATE_LIMIT_MAX: positiveInt(300),
   PUBLIC_RATE_LIMIT_MAX: positiveInt(20),
+  AUTH_RATE_LIMIT_MAX: positiveInt(10), // failed logins per IP per window
 
   // Uploads (Cloudinary)
   CLOUDINARY_CLOUD_NAME: required,
@@ -64,6 +65,9 @@ const schema = z.object({
   MOCK_TRIAGE_PORT: positiveInt(5001),
   MOCK_TRIAGE_DELAY_MS: z.coerce.number().int().nonnegative().default(0),
   MOCK_TRIAGE_FAIL_RATE: z.coerce.number().min(0).max(1).default(0),
+
+  // Demo data (prisma/seed.js). Required when seeding a production database.
+  SEED_PASSWORD: optional(z.string().min(8, 'must be at least 8 characters')),
 
   // Deployment
   RENDER_GIT_COMMIT: optional(z.string().trim()), // set automatically by Render; reported by /health
