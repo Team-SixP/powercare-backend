@@ -58,6 +58,8 @@ export function buildApp() {
   app.use(cors({ origin: corsOrigin }));
   app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
 
+  // Raw spec for tools (mock servers, client generators).
+  app.get('/api/docs.json', (_req, res) => res.json(openApiDoc));
   app.use(
     '/api/docs',
     swaggerUi.serve,

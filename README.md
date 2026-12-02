@@ -42,6 +42,7 @@ npm run dev
 - API: http://localhost:4000/api/v1
 - Health check: http://localhost:4000/api/v1/health
 - API docs (Swagger UI): http://localhost:4000/api/docs
+- API contract (raw OpenAPI JSON): http://localhost:4000/api/docs.json
 
 The app validates every environment variable at startup and exits with a list of what is missing or invalid.
 
@@ -60,6 +61,7 @@ neon connection-string dev --database-name powercare --prisma            # DIREC
 | `npm start`           | Start the API                                   |
 | `npm test`            | Run the Jest test suite                         |
 | `npm run lint`        | ESLint                                          |
+| `npm run docs:lint`   | Lint the API contract (`src/docs/openapi.yaml`) |
 | `npm run format`      | Prettier                                        |
 | `npm run db:migrate`  | `prisma migrate dev`                            |
 | `npm run db:seed`     | Load demo data                                  |
@@ -81,6 +83,16 @@ src/
 prisma/           schema, migrations, seed
 tests/            Jest + Supertest
 mock-triage/      fake AI triage service for local development
+```
+
+## API contract
+
+`src/docs/openapi.yaml` is the contract between the backend and the frontend: every endpoint, request, response, error code and example. Update it in the same PR as any API change; CI runs `npm run docs:lint`.
+
+The frontend can build against it before the endpoints exist by running a mock server from the spec:
+
+```bash
+npx @stoplight/prism-cli mock https://powercare-api.onrender.com/api/docs.json
 ```
 
 ## API conventions
