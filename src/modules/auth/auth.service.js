@@ -48,6 +48,13 @@ function session(user, refreshToken) {
 export async function login({ email, password }) {
   const user = await prisma.user.findUnique({ where: { email }, include: userWithEstates });
   const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+  if (user && user.isActive && user.passwordHash === null) {
+    throw new AppError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'Activate your account first with the code sent to your email',
+    );
+  }
   if (!user || !passwordOk) throw invalidCredentials();
   if (!user.isActive)
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account has been deactivated');
@@ -56,6 +63,16 @@ export async function login({ email, password }) {
   await prisma.refreshToken.deleteMany({
     where: { userId: user.id, expiresAt: { lt: new Date() } },
   });
+  const refreshToken = await issueRefreshToken(prisma, user.id);
+  return session(user, refreshToken);
+}
+
+/**
+ * Starts a session for a user who has just proved who they are (e.g. after activation).
+ * @param {string} userId
+ */
+export async function startSession(userId) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, include: userWithEstates });
   const refreshToken = await issueRefreshToken(prisma, user.id);
   return session(user, refreshToken);
 }

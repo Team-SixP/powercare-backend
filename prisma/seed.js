@@ -60,8 +60,14 @@ async function main() {
   for (const person of STAFF) {
     const user = await prisma.user.upsert({
       where: { email: person.email },
-      update: { fullName: person.fullName, role: person.role, passwordHash, isActive: true },
-      create: { ...person, passwordHash },
+      update: {
+        fullName: person.fullName,
+        role: person.role,
+        passwordHash,
+        isActive: true,
+        emailVerifiedAt: new Date(),
+      },
+      create: { ...person, passwordHash, emailVerifiedAt: new Date() },
     });
     // Admins see every estate, so only managers and technicians are linked.
     if (person.role !== 'ADMIN') {

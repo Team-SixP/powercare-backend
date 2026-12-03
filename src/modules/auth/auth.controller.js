@@ -1,6 +1,7 @@
 // auth controller: thin handlers; the refresh token only ever travels in an HttpOnly cookie.
 import { env } from '../../config/env.js';
 import * as authService from './auth.service.js';
+import * as onboarding from './onboarding.service.js';
 
 export const REFRESH_COOKIE = 'pc_refresh';
 
@@ -32,6 +33,21 @@ export async function refresh(req, res) {
 export async function logout(req, res) {
   await authService.logout(req.cookies?.[REFRESH_COOKIE]);
   res.clearCookie(REFRESH_COOKIE, cookieOptions());
+  res.status(204).end();
+}
+
+export async function verifyEmail(req, res) {
+  res
+    .set('Cache-Control', 'no-store')
+    .json({ data: await onboarding.verifyEmail(req.validated.body) });
+}
+
+export async function setPassword(req, res) {
+  sendSession(res, 200, await onboarding.setPassword(req.validated.body));
+}
+
+export async function resendCode(req, res) {
+  await onboarding.resendActivationCode(req.validated.body.email);
   res.status(204).end();
 }
 

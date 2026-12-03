@@ -1,1 +1,22 @@
-// users controller: thin handlers for user profiles and staff accounts (read request → call service → send response).
+// users controller: thin handlers for staff accounts (admin only).
+import { sendActivationCode } from '../auth/onboarding.service.js';
+import * as usersService from './users.service.js';
+
+export async function listUsers(req, res) {
+  res.json(await usersService.listUsers(req.validated.query));
+}
+
+export async function createUser(req, res) {
+  const user = await usersService.createUser(req.validated.body);
+  const activationEmailSent = await sendActivationCode(user);
+  res.status(201).json({ data: usersService.toUserResponse(user), meta: { activationEmailSent } });
+}
+
+export async function getUser(req, res) {
+  res.json({ data: await usersService.getUser(req.validated.params.userId) });
+}
+
+export async function updateUser(req, res) {
+  const { userId } = req.validated.params;
+  res.json({ data: await usersService.updateUser(userId, req.validated.body, req.user) });
+}
