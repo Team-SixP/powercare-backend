@@ -72,12 +72,12 @@ const schema = z.object({
   // Deployment
   RENDER_GIT_COMMIT: optional(z.string().trim()), // set automatically by Render; reported by /health
 
-  // Email (nodemailer over SMTP)
-  SMTP_HOST: required,
-  SMTP_PORT: positiveInt(587),
-  SMTP_USER: required,
-  SMTP_PASS: required,
-  MAIL_FROM: required,
+  // Email: Brevo HTTP API (Render's free plan blocks outbound SMTP ports)
+  BREVO_API_KEY: required,
+  MAIL_FROM: required.regex(
+    /^(.+?)\s*<([^<>\s]+@[^<>\s]+)>$|^[^<>\s]+@[^<>\s]+$/,
+    'must be an email or "Name <email>"',
+  ),
 });
 
 const parsed = schema.safeParse(process.env);
