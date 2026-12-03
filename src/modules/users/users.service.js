@@ -1,4 +1,8 @@
-// users service: business logic and Prisma queries for staff accounts.
+// users service: staff accounts (admin only). New accounts are activated by the person
+// through an emailed code; the admin never sets a password.
+import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
 
 /** Prisma include that loads what toUserResponse needs. */
 export const userWithEstates = {
@@ -17,7 +21,113 @@ export function toUserResponse(user) {
     phone: user.phone,
     role: user.role,
     isActive: user.isActive,
+    isActivated: user.passwordHash !== null,
     estates: (user.estateRoles ?? []).map(({ estate }) => ({ id: estate.id, name: estate.name })),
     createdAt: user.createdAt,
   };
+}
+
+const notFound = () => new AppError(404, 'NOT_FOUND', 'User not found');
+
+/**
+ * Lists staff accounts.
+ * @param {{ role?: string, estateId?: string, search?: string, page: number, pageSize: number }} q
+ */
+export async function listUsers(q) {
+  const where = {
+    role: q.role ?? { in: ['ADMIN', 'MANAGER', 'TECHNICIAN'] },
+    ...(q.estateId && { estateRoles: { some: { estateId: q.estateId } } }),
+    ...(q.search && {
+      OR: [
+        { fullName: { contains: q.search, mode: 'insensitive' } },
+        { email: { contains: q.search, mode: 'insensitive' } },
+      ],
+    }),
+  };
+  const [users, total] = await prisma.$transaction([
+    prisma.user.findMany({
+      where,
+      include: userWithEstates,
+      orderBy: { fullName: 'asc' },
+      ...toSkipTake(q),
+    }),
+    prisma.user.count({ where }),
+  ]);
+  return { data: users.map(toUserResponse), meta: toPageMeta(q, total) };
+}
+
+/** @param {string} userId */
+export async function getUser(userId) {
+  const user = await prisma.user.findUnique({ where: { id: userId }, include: userWithEstates });
+  if (!user || user.role === 'RESIDENT') throw notFound();
+  return toUserResponse(user);
+}
+
+/**
+ * Creates a staff account without a password and returns it. The caller sends the
+ * activation code.
+ * @param {{ fullName: string, email: string, phone?: string, role: string, estateIds: string[] }} input
+ * @throws {AppError} 409 EMAIL_TAKEN, 400 UNKNOWN_ESTATE
+ */
+export async function createUser(input) {
+  const estateIds = input.role === 'ADMIN' ? [] : [...new Set(input.estateIds)];
+  if (estateIds.length > 0) {
+    const found = await prisma.estate.count({ where: { id: { in: estateIds } } });
+    if (found !== estateIds.length) {
+      throw new AppError(400, 'UNKNOWN_ESTATE', 'One or more estates do not exist');
+    }
+  }
+  const taken = await prisma.user.findUnique({ where: { email: input.email } });
+  if (taken) throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+
+  try {
+    return await prisma.user.create({
+      data: {
+        fullName: input.fullName,
+        email: input.email,
+        phone: input.phone ?? null,
+        role: input.role,
+        passwordHash: null,
+        estateRoles: { create: estateIds.map((estateId) => ({ estateId })) },
+      },
+      include: userWithEstates,
+    });
+  } catch (err) {
+    // Two admins creating the same email at once.
+    if (err?.code === 'P2002') {
+      throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+    }
+    throw err;
+  }
+}
+
+/**
+ * Updates a staff account. Deactivating also ends all of the person's sessions.
+ * @param {string} userId
+ * @param {{ fullName?: string, phone?: string|null, isActive?: boolean }} changes
+ * @param {{ id: string }} actor the admin making the change
+ * @throws {AppError} 404 NOT_FOUND, 409 CANNOT_DEACTIVATE_SELF
+ */
+export async function updateUser(userId, changes, actor) {
+  if (changes.isActive === false && userId === actor.id) {
+    throw new AppError(409, 'CANNOT_DEACTIVATE_SELF', 'You cannot deactivate your own account');
+  }
+  const existing = await prisma.user.findUnique({ where: { id: userId } });
+  if (!existing || existing.role === 'RESIDENT') throw notFound();
+
+  const user = await prisma.$transaction(async (tx) => {
+    const updated = await tx.user.update({
+      where: { id: userId },
+      data: changes,
+      include: userWithEstates,
+    });
+    if (changes.isActive === false) {
+      await tx.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    return updated;
+  });
+  return toUserResponse(user);
 }

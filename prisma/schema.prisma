@@ -15,6 +15,10 @@ datasource db {
 // ENUMS
 // ─────────────────────────────────────────────
 
+enum OtpPurpose {
+  VERIFY_EMAIL
+}
+
 enum Role {
   RESIDENT
   MANAGER
@@ -95,18 +99,20 @@ enum NotificationType {
 // ─────────────────────────────────────────────
 
 model User {
-  id           String   @id @default(uuid())
-  fullName     String
-  email        String   @unique
-  phone        String?
-  passwordHash String
-  role         Role
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id              String    @id @default(uuid())
+  fullName        String
+  email           String    @unique
+  phone           String?
+  passwordHash    String? // null until the person activates the account and sets a password
+  role            Role
+  isActive        Boolean   @default(true)
+  emailVerifiedAt DateTime? // set when the activation code is confirmed
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   estateRoles         EstateStaff[]
   refreshTokens       RefreshToken[]
+  oneTimeCodes        OneTimeCode[]
   reports             Report[]          @relation("ReportedBy")
   severityConfirmed   Report[]          @relation("SeverityConfirmedBy")
   incidentsClassified Incident[]        @relation("ClassifiedBy")
@@ -134,6 +140,23 @@ model RefreshToken {
 }
 
 // Which managers / technicians work on which estate
+// 6-digit codes sent by email (account activation). Only an HMAC of the code is stored.
+model OneTimeCode {
+  id         String     @id @default(uuid())
+  userId     String
+  purpose    OtpPurpose
+  codeHash   String
+  expiresAt  DateTime
+  attempts   Int        @default(0)
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, createdAt])
+  @@map("one_time_codes")
+}
+
 model EstateStaff {
   userId   String
   estateId String

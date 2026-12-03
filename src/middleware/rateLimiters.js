@@ -23,5 +23,8 @@ export const authLimiter = rateLimit({
   skipSuccessfulRequests: true,
 });
 
+/** Sending activation codes by email: a few per IP per window. */
+export const codeSendLimiter = rateLimit({ ...base, limit: 5 });
+
 /** Stricter limiter for the no-auth QR endpoints under /api/v1/public. */
 export const publicLimiter = rateLimit({ ...base, limit: env.PUBLIC_RATE_LIMIT_MAX });
