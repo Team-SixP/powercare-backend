@@ -3,6 +3,7 @@
 //   sets their own password (the admin never knows it);
 // - password reset: "Forgot password?" sends a code, the person confirms it and sets a new one.
 import bcrypt from 'bcryptjs';
+import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../lib/AppError.js';
@@ -34,32 +35,69 @@ const isPending = (user) => Boolean(user?.isActive && user.passwordHash === null
 /** Activated and allowed in: can reset a forgotten password. */
 const isActivated = (user) => Boolean(user?.isActive && user.passwordHash !== null);
 
-const footer = (minutes) =>
-  `The code expires in ${minutes} minutes; you can ask for a new one from the same screen.\n\n` +
-  `If you were not expecting this email, you can ignore it.\n`;
+const escapeHtml = (s) =>
+  String(s).replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
 
-const EMAILS = {
-  [ACTIVATE]: (user, code) => ({
-    to: user.email,
-    subject: `Your PowerCare activation code: ${code}`,
-    text:
-      `Hello ${user.fullName},\n\n` +
-      `An account has been created for you on PowerCare NG.\n\n` +
-      `Your activation code is: ${code}\n\n` +
-      `Open the PowerCare app, choose "Activate account", enter your email and this code, then choose your password. ` +
-      footer(CODE_TTL_MINUTES),
-  }),
-  [RESET]: (user, code) => ({
-    to: user.email,
-    subject: `Your PowerCare password reset code: ${code}`,
-    text:
-      `Hello ${user.fullName},\n\n` +
-      `Someone asked to reset the password of your PowerCare NG account.\n\n` +
-      `Your reset code is: ${code}\n\n` +
-      `Enter it in the app and choose a new password. If this wasn't you, ignore this email: your password stays the same. ` +
-      footer(CODE_TTL_MINUTES),
-  }),
+const EMAIL_COPY = {
+  [ACTIVATE]: {
+    subject: (code) => `Your PowerCare activation code: ${code}`,
+    intro: 'An account has been created for you on PowerCare NG.',
+    codeLabel: 'Your activation code is',
+    path: '/activate',
+    button: 'Activate my account',
+    steps: 'Enter your email and this code, then choose your password.',
+    noButton: 'Open the PowerCare app and choose "Activate account".',
+    ignore: 'If you were not expecting this email, you can ignore it.',
+  },
+  [RESET]: {
+    subject: (code) => `Your PowerCare password reset code: ${code}`,
+    intro: 'Someone asked to reset the password of your PowerCare NG account.',
+    codeLabel: 'Your reset code is',
+    path: '/reset-password',
+    button: 'Reset my password',
+    steps: 'Enter your email and this code, then choose a new password.',
+    noButton: 'Open the PowerCare app and choose "Forgot password?".',
+    ignore: "If this wasn't you, ignore this email: your password stays the same.",
+  },
 };
+
+/**
+ * Builds the email that carries a code. With an app URL it includes a button to the right
+ * frontend page with the email filled in; the code itself is never put in the link.
+ * @param {'VERIFY_EMAIL'|'RESET_PASSWORD'} purpose
+ * @param {{ email: string, fullName: string }} user
+ * @param {string} code
+ * @param {string|null} [appUrl] frontend address (defaults to APP_URL; null = no button)
+ */
+export function buildCodeEmail(purpose, user, code, appUrl = env.APP_URL) {
+  const copy = EMAIL_COPY[purpose];
+  const link = appUrl ? `${appUrl}${copy.path}?email=${encodeURIComponent(user.email)}` : null;
+  const expiry = `The code expires in ${CODE_TTL_MINUTES} minutes; you can ask for a new one from the same screen.`;
+
+  const text =
+    `Hello ${user.fullName},\n\n${copy.intro}\n\n${copy.codeLabel}: ${code}\n\n` +
+    (link ? `${copy.button}: ${link}\n${copy.steps}\n\n` : `${copy.noButton} ${copy.steps}\n\n`) +
+    `${expiry}\n\n${copy.ignore}\n`;
+
+  const button = link
+    ? `<p style="margin:24px 0"><a href="${escapeHtml(link)}" style="background:#1a56db;color:#ffffff;padding:12px 20px;border-radius:6px;text-decoration:none;font-weight:bold;display:inline-block">${copy.button}</a></p>
+<p style="color:#555;font-size:13px">Or open this link: <a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`
+    : `<p>${escapeHtml(copy.noButton)}</p>`;
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#111;max-width:520px">
+<p>Hello ${escapeHtml(user.fullName)},</p>
+<p>${escapeHtml(copy.intro)}</p>
+<p>${copy.codeLabel}:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:6px;margin:8px 0">${code}</p>
+${button}
+<p>${escapeHtml(copy.steps)}</p>
+<p style="color:#555;font-size:13px">${escapeHtml(expiry)}<br>${escapeHtml(copy.ignore)}</p>
+</div>`;
+
+  return { to: user.email, subject: copy.subject(code), text, html };
+}
 
 /**
  * Creates a new code for a purpose (cancelling older ones of that purpose) and emails it.
@@ -85,7 +123,7 @@ async function issueCode(user, purpose) {
     }),
   ]);
   try {
-    await sendMail(EMAILS[purpose](user, code));
+    await sendMail(buildCodeEmail(purpose, user, code));
     return true;
   } catch (err) {
     logger.error(
