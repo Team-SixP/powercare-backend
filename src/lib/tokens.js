@@ -46,6 +46,48 @@ export function verifyAccessToken(token) {
   }
 }
 
+const SETUP_AUDIENCE = 'powercare-setup';
+
+/**
+ * Short-lived token that proves the activation code was confirmed; used once to set the password.
+ * @param {string} userId
+ * @returns {{ token: string, expiresIn: number }}
+ */
+export function signSetupToken(userId) {
+  const expiresIn = 15 * 60;
+  const token = jwt.sign({ purpose: 'set-password' }, env.JWT_ACCESS_SECRET, {
+    algorithm: 'HS256',
+    subject: userId,
+    issuer: JWT_ISSUER,
+    audience: SETUP_AUDIENCE,
+    expiresIn,
+  });
+  return { token, expiresIn };
+}
+
+/**
+ * @param {string} token
+ * @returns {string} the user id
+ * @throws {AppError} 400 INVALID_SETUP_TOKEN
+ */
+export function verifySetupToken(token) {
+  try {
+    const payload = jwt.verify(token, env.JWT_ACCESS_SECRET, {
+      algorithms: ['HS256'],
+      issuer: JWT_ISSUER,
+      audience: SETUP_AUDIENCE,
+    });
+    if (payload.purpose !== 'set-password') throw new Error('wrong purpose');
+    return payload.sub;
+  } catch {
+    throw new AppError(
+      400,
+      'INVALID_SETUP_TOKEN',
+      'This activation step has expired. Enter the code again or ask for a new one.',
+    );
+  }
+}
+
 /** A new random refresh token (shown to the browser only as an HttpOnly cookie). */
 export function generateRefreshToken() {
   return randomBytes(48).toString('base64url');
