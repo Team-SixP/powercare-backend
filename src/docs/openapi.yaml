@@ -62,7 +62,19 @@ info:
     ## Status rules
     `REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED`, one step at a time. Anything else is
     `409 INVALID_STATUS_TRANSITION`. Creating a job moves the target to ASSIGNED, starting it to
-    IN_PROGRESS, completing it to RESOLVED. Resolving an incident resolves all its reports.
+    IN_PROGRESS. When the technician completes it, the target stays IN_PROGRESS and the job waits
+    for the manager: **confirming** moves the target to RESOLVED, **sending it back** returns the job
+    to the technician. Resolving an incident resolves all its reports.
+
+    ## Closing a job (manager confirmation)
+    1. Technician: `POST /assignments/{id}/complete` with `workDone` → job `AWAITING_CONFIRMATION`,
+       managers are notified (`JOB_COMPLETED`). Residents still see "In progress".
+    2. Manager: `POST /assignments/{id}/confirm` → job `CONFIRMED`, target (and an incident's reports)
+       `RESOLVED`. Residents now see "Resolved".
+    3. Or manager: `POST /assignments/{id}/send-back` with a `reason` → job back to `IN_PROGRESS`,
+       the technician is notified.
+
+    Jobs waiting for a manager: `GET /assignments?state=AWAITING_CONFIRMATION`.
     A report that belongs to an incident follows the incident (`409 REPORT_MANAGED_BY_INCIDENT`).
 
     ## AI suggests, humans decide
@@ -1697,8 +1709,8 @@ paths:
     post:
       tags: [Assignments]
       operationId: completeAssignment
-      summary: Finish work (the assigned technician)
-      description: Records what was done and moves the target (and an incident's reports) to `RESOLVED`.
+      summary: Mark the work as done (the assigned technician)
+      description: Records what was done. The job becomes `AWAITING_CONFIRMATION` and managers are notified; the target stays `IN_PROGRESS` until a manager confirms.
       requestBody:
         required: true
         content:
@@ -1726,6 +1738,68 @@ paths:
         '409':
           $ref: '#/components/responses/StatusConflict'
 
+  /assignments/{assignmentId}/confirm:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Assignments]
+      operationId: confirmAssignment
+      summary: Confirm the work and resolve (manager, admin)
+      description: Only for a job in `AWAITING_CONFIRMATION`. The job becomes `CONFIRMED` and the target (and an incident's reports) moves to `RESOLVED`, so residents see "Resolved". `409` if the job is not awaiting confirmation.
+      responses:
+        '200':
+          description: Work confirmed, target resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
+  /assignments/{assignmentId}/send-back:
+    parameters:
+      - $ref: '#/components/parameters/AssignmentId'
+    post:
+      tags: [Assignments]
+      operationId: sendBackAssignment
+      summary: Send the job back to the technician (manager, admin)
+      description: Only for a job in `AWAITING_CONFIRMATION`. The job returns to `IN_PROGRESS` with the manager's reason, and the technician is notified. The target stays `IN_PROGRESS`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentSendBack'
+      responses:
+        '200':
+          description: Job sent back to the technician
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Assignment'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StatusConflict'
   # ───────────────────────────── Recurrence alerts ─────────────────────────────
   /recurrence-alerts:
     get:
@@ -1878,6 +1952,7 @@ paths:
         | `danger.flagged` | `ReportSummary` | Managers of the estate |
         | `incident.updated` | `IncidentSummary` | Staff of the estate (status board) |
         | `assignment.created` | `Assignment` | The technician and managers |
+        | `assignment.updated` | `Assignment` | The technician and managers (started, awaiting confirmation, confirmed, sent back) |
         | `recurrence.alert` | `RecurrenceAlert` | Managers of the estate |
         | `notification` | `Notification` | The person notified |
       security:
@@ -2415,12 +2490,14 @@ components:
           ASSIGNMENT,
           RECURRENCE_ALERT,
           STATUS_CHANGE,
+          JOB_COMPLETED,
+          JOB_SENT_BACK,
         ]
       example: DANGER_FLAG
     AssignmentState:
       type: string
-      description: '`ASSIGNED` = not started, `IN_PROGRESS` = started, `COMPLETED` = work done, `REASSIGNED` = replaced by a newer job'
-      enum: [ASSIGNED, IN_PROGRESS, COMPLETED, REASSIGNED]
+      description: '`ASSIGNED` = not started, `IN_PROGRESS` = started (or sent back), `AWAITING_CONFIRMATION` = technician says it is fixed, `CONFIRMED` = manager confirmed (target resolved), `REASSIGNED` = replaced by a newer job'
+      enum: [ASSIGNED, IN_PROGRESS, AWAITING_CONFIRMATION, CONFIRMED, REASSIGNED]
       example: ASSIGNED
     Option:
       type: object
@@ -3433,6 +3510,21 @@ components:
           type: string
           nullable: true
           example: null
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        confirmedBy:
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/PersonRef'
+          nullable: true
+        sentBackReason:
+          type: string
+          nullable: true
+          description: The manager's reason the last time the job was sent back
+          example: null
     AssignmentCreate:
       description: Exactly one of `incidentId` or `reportId`.
       oneOf:
@@ -3478,6 +3570,15 @@ components:
           minLength: 5
           maxLength: 2000
           example: Replaced the burnt 63A fuse on the Block B feeder pillar. Power restored to all flats.
+    AssignmentSendBack:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 1000
+          example: Flats 3A and 3B still have no power. Please check the phase on the riser.
 
     # ── Unit history ──
     UnitHistory:
