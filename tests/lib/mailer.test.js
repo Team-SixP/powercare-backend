@@ -1,4 +1,5 @@
 import { jest, describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { env } from '../../src/config/env.js';
 import { parseSender, sendMail } from '../../src/lib/mailer.js';
 
 describe('parseSender', () => {
@@ -27,9 +28,9 @@ describe('sendMail', () => {
 
     const [url, opts] = fetch.mock.calls[0];
     expect(url).toBe('https://api.brevo.com/v3/smtp/email');
-    expect(opts.headers['api-key']).toBe('test');
+    expect(opts.headers['api-key']).toBe(env.BREVO_API_KEY);
     expect(JSON.parse(opts.body)).toEqual({
-      sender: { name: 'PowerCare NG', email: 'no-reply@powercare.ng' },
+      sender: parseSender(env.MAIL_FROM),
       to: [{ email: 'a@example.com' }],
       subject: 'Hi',
       textContent: 'Body',
