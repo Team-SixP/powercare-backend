@@ -187,6 +187,65 @@ describe('PATCH /api/v1/users/:userId', () => {
     expect(res.body.error.code).toBe('CANNOT_DEACTIVATE_SELF');
   });
 
+  it('corrects the email of an account waiting for activation and sends a new code', async () => {
+    prisma.user.findUnique
+      .mockResolvedValueOnce(row()) // the account
+      .mockResolvedValueOnce(null); // new email is free
+    prisma.user.update.mockResolvedValue(row({ email: 'chidi.eze@powercare.test' }));
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ email: 'Chidi.Eze@PowerCare.test' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.meta).toEqual({ activationEmailSent: true });
+    expect(prisma.user.update.mock.calls[0][0].data).toEqual({
+      email: 'chidi.eze@powercare.test',
+      emailVerifiedAt: null,
+    });
+    expect(sendMail.mock.calls[0][0].to).toBe('chidi.eze@powercare.test');
+  });
+
+  it('locks the email once the account is activated', async () => {
+    prisma.user.findUnique.mockResolvedValue(row({ passwordHash: 'set' }));
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ email: 'someone.else@powercare.test' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('EMAIL_LOCKED');
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a corrected email that is already taken', async () => {
+    prisma.user.findUnique.mockResolvedValueOnce(row()).mockResolvedValueOnce(row({ id: 'other' }));
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ email: 'taken@powercare.test' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('EMAIL_TAKEN');
+  });
+
+  it('sends no code when the email is unchanged', async () => {
+    prisma.user.findUnique.mockResolvedValue(row());
+    prisma.user.update.mockResolvedValue(row({ fullName: 'Chidi E.' }));
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ email: row().email, fullName: 'Chidi E.' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.meta).toBeUndefined();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
   it('rejects fields that cannot be changed here', async () => {
     const res = await request(app)
       .patch(`/api/v1/users/${row().id}`)

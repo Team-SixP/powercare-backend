@@ -17,6 +17,7 @@ datasource db {
 
 enum OtpPurpose {
   VERIFY_EMAIL
+  RESET_PASSWORD
 }
 
 enum Role {
@@ -140,7 +141,7 @@ model RefreshToken {
 }
 
 // Which managers / technicians work on which estate
-// 6-digit codes sent by email (account activation). Only an HMAC of the code is stored.
+// 6-digit codes sent by email (account activation, password reset). Only an HMAC of the code is stored.
 model OneTimeCode {
   id         String     @id @default(uuid())
   userId     String

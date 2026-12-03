@@ -88,6 +88,66 @@ export function verifySetupToken(token) {
   }
 }
 
+const RESET_AUDIENCE = 'powercare-reset';
+
+/** Short fingerprint of the current password hash: a reset token dies once the password changes. */
+const passwordFingerprint = (passwordHash) =>
+  createHash('sha256').update(passwordHash).digest('hex').slice(0, 16);
+
+/**
+ * Short-lived token that proves the reset code was confirmed; works once, because it is tied
+ * to the password it replaces.
+ * @param {{ id: string, passwordHash: string }} user
+ * @returns {{ token: string, expiresIn: number }}
+ */
+export function signResetToken(user) {
+  const expiresIn = 15 * 60;
+  const token = jwt.sign(
+    { purpose: 'reset-password', pwv: passwordFingerprint(user.passwordHash) },
+    env.JWT_ACCESS_SECRET,
+    {
+      algorithm: 'HS256',
+      subject: user.id,
+      issuer: JWT_ISSUER,
+      audience: RESET_AUDIENCE,
+      expiresIn,
+    },
+  );
+  return { token, expiresIn };
+}
+
+const invalidResetToken = () =>
+  new AppError(
+    400,
+    'INVALID_RESET_TOKEN',
+    'This reset step has expired. Enter the code again or ask for a new one.',
+  );
+
+/**
+ * @param {string} token
+ * @param {(userId: string) => Promise<{ passwordHash: string|null }|null>} loadUser
+ * @returns {Promise<string>} the user id
+ * @throws {AppError} 400 INVALID_RESET_TOKEN
+ */
+export async function verifyResetToken(token, loadUser) {
+  let payload;
+  try {
+    payload = jwt.verify(token, env.JWT_ACCESS_SECRET, {
+      algorithms: ['HS256'],
+      issuer: JWT_ISSUER,
+      audience: RESET_AUDIENCE,
+    });
+  } catch {
+    throw invalidResetToken();
+  }
+  if (payload.purpose !== 'reset-password') throw invalidResetToken();
+  const user = await loadUser(payload.sub);
+  if (!user?.passwordHash || passwordFingerprint(user.passwordHash) !== payload.pwv) {
+    throw invalidResetToken();
+  }
+  return payload.sub;
+}
+
 /** A new random refresh token (shown to the browser only as an HttpOnly cookie). */
 export function generateRefreshToken() {
   return randomBytes(48).toString('base64url');

@@ -4,7 +4,13 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { authLimiter, codeSendLimiter } from '../../middleware/rateLimiters.js';
 import { validate } from '../../middleware/validate.js';
 import * as controller from './auth.controller.js';
-import { emailBody, loginBody, setPasswordBody, verifyEmailBody } from './auth.schemas.js';
+import {
+  emailBody,
+  loginBody,
+  resetPasswordBody,
+  setPasswordBody,
+  verifyEmailBody,
+} from './auth.schemas.js';
 
 export const authRouter = Router();
 
@@ -31,4 +37,24 @@ authRouter.post(
   codeSendLimiter,
   validate({ body: emailBody }),
   controller.resendCode,
+);
+
+// Forgot password (same 6-digit code flow as activation)
+authRouter.post(
+  '/forgot-password',
+  codeSendLimiter,
+  validate({ body: emailBody }),
+  controller.forgotPassword,
+);
+authRouter.post(
+  '/verify-reset-code',
+  authLimiter,
+  validate({ body: verifyEmailBody }),
+  controller.verifyResetCode,
+);
+authRouter.post(
+  '/reset-password',
+  authLimiter,
+  validate({ body: resetPasswordBody }),
+  controller.resetPassword,
 );

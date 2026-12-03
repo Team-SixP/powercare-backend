@@ -18,5 +18,12 @@ export async function getUser(req, res) {
 
 export async function updateUser(req, res) {
   const { userId } = req.validated.params;
-  res.json({ data: await usersService.updateUser(userId, req.validated.body, req.user) });
+  const { user, emailChanged } = await usersService.updateUser(
+    userId,
+    req.validated.body,
+    req.user,
+  );
+  // A corrected email gets a fresh activation code (older codes stop working).
+  const meta = emailChanged ? { activationEmailSent: await sendActivationCode(user) } : undefined;
+  res.json({ data: usersService.toUserResponse(user), ...(meta && { meta }) });
 }

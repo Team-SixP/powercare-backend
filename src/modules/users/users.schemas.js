@@ -18,9 +18,11 @@ export const listUsersQuery = z.object({
   ...pageQuery,
 });
 
+const email = z.string().trim().toLowerCase().pipe(z.email('must be a valid email address'));
+
 export const createUserBody = z.object({
   fullName,
-  email: z.string().trim().toLowerCase().pipe(z.email('must be a valid email address')),
+  email,
   phone: phone.optional(),
   role: staffRole,
   estateIds: z.array(z.uuid()).max(50).default([]),
@@ -29,6 +31,7 @@ export const createUserBody = z.object({
 export const updateUserBody = z
   .object({
     fullName: fullName.optional(),
+    email: email.optional(),
     phone: phone.nullable().optional(),
     isActive: z.boolean().optional(),
   })
