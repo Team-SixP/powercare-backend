@@ -35,6 +35,13 @@ info:
     4. Until then, `/auth/login` answers `403 EMAIL_NOT_VERIFIED`: show the activation screen.
        "Resend code" calls `POST /auth/resend-code` (at most once a minute).
 
+    ## Frontend pages linked from the emails
+    Activation and reset emails contain a button to the frontend, with the email filled in (never the code):
+    - `{APP_URL}/activate?email=…`: activation OTP screen (`/auth/verify-email` then `/auth/set-password`)
+    - `{APP_URL}/reset-password?email=…`: reset OTP screen (`/auth/verify-reset-code` then `/auth/reset-password`)
+
+    Read `email` from the query string to fill in the form.
+
     ## Forgot password
     1. "Forgot password?" → `POST /auth/forgot-password` with the email (always `204`). A 6-digit code is
        emailed. (An account still waiting for activation gets an activation code instead.)

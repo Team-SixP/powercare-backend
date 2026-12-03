@@ -72,6 +72,12 @@ const schema = z.object({
   // Deployment
   RENDER_GIT_COMMIT: optional(z.string().trim()), // set automatically by Render; reported by /health
 
+  // Frontend address, used for the buttons in activation / reset emails. Optional: without it
+  // the emails still go out, just without a button.
+  APP_URL: optional(z.url('must be a full URL, e.g. https://powercare.vercel.app')).transform((v) =>
+    v?.replace(/\/+$/, ''),
+  ),
+
   // Email: Brevo HTTP API (Render's free plan blocks outbound SMTP ports)
   BREVO_API_KEY: required,
   MAIL_FROM: required.regex(
