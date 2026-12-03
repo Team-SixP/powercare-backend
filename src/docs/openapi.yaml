@@ -35,6 +35,12 @@ info:
     4. Until then, `/auth/login` answers `403 EMAIL_NOT_VERIFIED`: show the activation screen.
        "Resend code" calls `POST /auth/resend-code` (at most once a minute).
 
+    ## Forgot password
+    1. "Forgot password?" → `POST /auth/forgot-password` with the email (always `204`). A 6-digit code is
+       emailed. (An account still waiting for activation gets an activation code instead.)
+    2. Same OTP screen: `POST /auth/verify-reset-code` (email + code) returns a `resetToken` (15 minutes).
+    3. `POST /auth/reset-password` (resetToken + new password) logs them in and logs them out everywhere else.
+
     Residents do **not** log in: they report through a QR code and track with a reference + tracking code.
 
     ## Roles
@@ -67,6 +73,8 @@ info:
     | 403 | ACCOUNT_DISABLED | The account was deactivated |
     | 403 | EMAIL_NOT_VERIFIED | Account not activated yet: show the activation screen |
     | 400 | INVALID_CODE | Activation code wrong, used or expired |
+    | 400 | INVALID_RESET_TOKEN | Password-reset step expired or already used: enter the code again |
+    | 409 | EMAIL_LOCKED | The email of an activated account cannot be changed |
     | 400 | INVALID_SETUP_TOKEN | Activation step expired: enter the code again |
     | 400 | UNKNOWN_ESTATE | An estate in `estateIds` does not exist |
     | 409 | CANNOT_DEACTIVATE_SELF | An admin tried to deactivate their own account |
@@ -360,6 +368,132 @@ paths:
           description: If the account is waiting for activation, a new code was emailed
         '400':
           $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: Forgot password, send a reset code
+      description: |
+        Always answers `204`, whether or not the email has an account. At most one code per minute;
+        older codes stop working. Accounts waiting for activation receive an activation code instead.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: amaka.obi@sunrise-estate.ng
+      responses:
+        '204':
+          description: If the email has an account, a code was sent
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/verify-reset-code:
+    post:
+      tags: [Auth]
+      operationId: verifyResetCode
+      summary: Confirm the 6-digit reset code (OTP screen)
+      description: Returns a `resetToken` for `/auth/reset-password`. Every failure gives the same `INVALID_CODE`; 5 wrong tries cancel the code.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  example: amaka.obi@sunrise-estate.ng
+                code:
+                  type: string
+                  pattern: '^\d{6}$'
+                  example: '739104'
+      responses:
+        '200':
+          description: Code accepted. Show the "choose a new password" screen.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      resetToken:
+                        type: string
+                        example: eyJhbGciOiJIUzI1NiJ9.eyJwdXJwb3NlIjoicmVzZXQtcGFzc3dvcmQifQ.sig
+                      expiresIn:
+                        type: integer
+                        example: 900
+        '400':
+          description: 'INVALID_CODE, or VALIDATION_ERROR when the code is not 6 digits'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_CODE
+                  message: The code is wrong or has expired. Ask for a new one.
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Choose a new password and log in
+      description: Works once per code. Logs the person out on every other device. The response is the same as `/auth/login`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resetToken, password]
+              properties:
+                resetToken:
+                  type: string
+                  example: eyJhbGciOiJIUzI1NiJ9.eyJwdXJwb3NlIjoicmVzZXQtcGFzc3dvcmQifQ.sig
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  maxLength: 72
+                  example: my-new-secret-pass
+      responses:
+        '200':
+          description: Password changed and logged in
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SetRefreshCookie'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSessionResponse'
+        '400':
+          description: 'INVALID_RESET_TOKEN (expired or already used), or VALIDATION_ERROR'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_RESET_TOKEN
+                  message: This reset step has expired. Enter the code again or ask for a new one.
         '429':
           $ref: '#/components/responses/RateLimited'
   /auth/me:
@@ -1013,7 +1147,13 @@ paths:
       tags: [Users]
       operationId: updateUser
       summary: Update or deactivate a staff account (admin)
-      description: 'Deactivating (`isActive: false`) also logs the user out everywhere. Admins cannot deactivate themselves (`409 CANNOT_DEACTIVATE_SELF`).'
+      description: |
+        Deactivating (`isActive: false`) also logs the user out everywhere. Admins cannot deactivate
+        themselves (`409 CANNOT_DEACTIVATE_SELF`).
+
+        **Correcting a typo in the email:** send `email` while the account is still waiting for
+        activation (`isActivated: false`). A new activation code goes to the new address and
+        `meta.activationEmailSent` says whether it was sent. Activated accounts answer `409 EMAIL_LOCKED`.
       requestBody:
         required: true
         content:
@@ -1030,6 +1170,13 @@ paths:
                 properties:
                   data:
                     $ref: '#/components/schemas/User'
+                  meta:
+                    type: object
+                    description: Only present when the email was changed
+                    properties:
+                      activationEmailSent:
+                        type: boolean
+                        example: true
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1038,6 +1185,16 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED or EMAIL_TAKEN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: EMAIL_LOCKED
+                  message: The email of an activated account cannot be changed
 
   # ───────────────────────────── Reports ─────────────────────────────
   /reports:
@@ -2453,6 +2610,11 @@ components:
           minLength: 2
           maxLength: 100
           example: Chidi Eze
+        email:
+          type: string
+          format: email
+          description: Only while the account is waiting for activation (fixes a typo; sends a new code)
+          example: chidi.eze@sunrise-estate.ng
         phone:
           type: string
           nullable: true

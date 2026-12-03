@@ -103,10 +103,13 @@ export async function createUser(input) {
 
 /**
  * Updates a staff account. Deactivating also ends all of the person's sessions.
+ * The email can only be corrected while the account is waiting for activation; the caller
+ * then sends a new activation code to the new address.
  * @param {string} userId
- * @param {{ fullName?: string, phone?: string|null, isActive?: boolean }} changes
+ * @param {{ fullName?: string, phone?: string|null, email?: string, isActive?: boolean }} changes
  * @param {{ id: string }} actor the admin making the change
- * @throws {AppError} 404 NOT_FOUND, 409 CANNOT_DEACTIVATE_SELF
+ * @returns {Promise<{ user: object, emailChanged: boolean }>} user is the raw row
+ * @throws {AppError} 404 NOT_FOUND, 409 CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED, EMAIL_TAKEN
  */
 export async function updateUser(userId, changes, actor) {
   if (changes.isActive === false && userId === actor.id) {
@@ -115,19 +118,42 @@ export async function updateUser(userId, changes, actor) {
   const existing = await prisma.user.findUnique({ where: { id: userId } });
   if (!existing || existing.role === 'RESIDENT') throw notFound();
 
-  const user = await prisma.$transaction(async (tx) => {
-    const updated = await tx.user.update({
-      where: { id: userId },
-      data: changes,
-      include: userWithEstates,
-    });
-    if (changes.isActive === false) {
-      await tx.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+  const data = { ...changes };
+  const emailChanged = changes.email !== undefined && changes.email !== existing.email;
+  if (changes.email !== undefined && !emailChanged) delete data.email;
+  if (emailChanged) {
+    if (existing.passwordHash !== null) {
+      throw new AppError(
+        409,
+        'EMAIL_LOCKED',
+        'The email of an activated account cannot be changed',
+      );
     }
-    return updated;
-  });
-  return toUserResponse(user);
+    const taken = await prisma.user.findUnique({ where: { email: changes.email } });
+    if (taken) throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+    data.emailVerifiedAt = null;
+  }
+
+  try {
+    const user = await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data,
+        include: userWithEstates,
+      });
+      if (changes.isActive === false) {
+        await tx.refreshToken.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+      return updated;
+    });
+    return { user, emailChanged };
+  } catch (err) {
+    if (err?.code === 'P2002') {
+      throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+    }
+    throw err;
+  }
 }

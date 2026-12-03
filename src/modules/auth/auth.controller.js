@@ -51,6 +51,21 @@ export async function resendCode(req, res) {
   res.status(204).end();
 }
 
+export async function forgotPassword(req, res) {
+  await onboarding.forgotPassword(req.validated.body.email);
+  res.status(204).end();
+}
+
+export async function verifyResetCode(req, res) {
+  res
+    .set('Cache-Control', 'no-store')
+    .json({ data: await onboarding.verifyResetCode(req.validated.body) });
+}
+
+export async function resetPassword(req, res) {
+  sendSession(res, 200, await onboarding.resetPassword(req.validated.body));
+}
+
 export async function me(req, res) {
   res.json({ data: await authService.getCurrentUser(req.user.id) });
 }
