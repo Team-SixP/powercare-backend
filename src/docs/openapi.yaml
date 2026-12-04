@@ -59,6 +59,20 @@ info:
 
     Staff only see estates they are linked to (`403 FORBIDDEN` otherwise; `404` for single items).
 
+    ## What happens after a report is saved
+    The response returns straight away; these run in the background within seconds:
+    - **Grouping:** outage-type reports (`NO_POWER`, `PARTIAL_POWER`, `VOLTAGE_FLUCTUATION`) join an open
+      incident in the same building whose last report is within `groupingWindowMinutes`, or start one.
+      Suggested type: one flat → `UNIT_FAULT`; several flats or a common area → `BUILDING_FAULT`; open,
+      unassigned outages in ≥ `gridOutageMinBuildings` buildings are merged into one `GRID_OUTAGE`
+      (`buildingId: null`). A type set by a manager is never changed. Other faults stay single reports.
+    - **AI triage:** fills `triage` (`PENDING` → `COMPLETED` or `FAILED`). Suggestion only.
+    - **Recurrence:** ≥ `recurrenceThreshold` reports for the same flat and category within
+      `recurrenceWindowDays` open a recurrence alert (one active alert per flat and category).
+    - **Notifications** (to the estate's managers, or the admins if it has none): `DANGER_FLAG` for a
+      dangerous report or one the AI finds worrying, `NEW_REPORT` for a non-outage report,
+      `INCIDENT_CREATED` / `INCIDENT_UPDATED` when an incident starts or grows, `RECURRENCE_ALERT`.
+
     ## Status rules
     `REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED`, one step at a time. Anything else is
     `409 INVALID_STATUS_TRANSITION`. Creating a job moves the target to ASSIGNED, starting it to

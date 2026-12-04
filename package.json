@@ -17,7 +17,8 @@
     "db:seed": "node prisma/seed.js",
     "mock:triage": "node mock-triage/server.js",
     "postinstall": "prisma generate",
-    "docs:lint": "redocly lint src/docs/openapi.yaml"
+    "docs:lint": "redocly lint src/docs/openapi.yaml",
+    "demo:outage": "node scripts/demo-outage.js"
   },
   "nodemonConfig": {
     "watch": [
@@ -35,6 +36,9 @@
     "coverageProvider": "v8",
     "collectCoverageFrom": [
       "src/**/*.js"
+    ],
+    "setupFiles": [
+      "<rootDir>/tests/setupEnv.cjs"
     ]
   },
   "license": "UNLICENSED",
