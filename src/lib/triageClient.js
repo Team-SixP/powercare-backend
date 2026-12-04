@@ -70,12 +70,12 @@ async function attemptOnce(input, fetchImpl, provider) {
       retryable: res.status >= 500 || res.status === 429,
     });
   }
-  const result = toContract(await res.json().catch(() => null), provider);
+  const answer = toContract(await res.json().catch(() => null), provider);
   // Not retried: the same request (temperature 0) would most likely get the same answer.
-  if (!result) {
+  if (!answer) {
     throw new TriageError('Invalid response from the triage service', { retryable: false });
   }
-  return result;
+  return answer;
 }
 
 /**

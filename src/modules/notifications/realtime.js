@@ -25,8 +25,9 @@ export function openStream(req, res, { user, estateIds }) {
   res.write('retry: 5000\n: connected\n\n');
 
   // A user with many tabs open: keep the newest streams.
-  const mine = [...clients].filter((c) => c.user.id === user.id);
-  mine.slice(0, Math.max(0, mine.length - MAX_STREAMS_PER_USER + 1)).forEach(close);
+  const userStreams = [...clients].filter((client) => client.user.id === user.id);
+  const extraStreams = userStreams.length - MAX_STREAMS_PER_USER + 1;
+  for (let i = 0; i < extraStreams; i++) close(userStreams[i]);
 
   const ping = setInterval(() => res.write(': ping\n\n'), PING_MS);
   ping.unref();
@@ -57,11 +58,11 @@ export function publish(event, data, { estateId, userId, roles } = {}) {
   const id = Math.max(Date.now(), lastId + 1);
   lastId = id;
   const message = `event: ${event}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const c of clients) {
-    if (userId && c.user.id !== userId) continue;
-    if (estateId && c.estateIds && !c.estateIds.includes(estateId)) continue;
-    if (roles && !roles.includes(c.user.role)) continue;
-    c.res.write(message);
+  for (const client of clients) {
+    if (userId && client.user.id !== userId) continue;
+    if (estateId && client.estateIds && !client.estateIds.includes(estateId)) continue;
+    if (roles && !roles.includes(client.user.role)) continue;
+    client.res.write(message);
   }
 }
 

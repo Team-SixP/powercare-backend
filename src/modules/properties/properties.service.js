@@ -24,7 +24,7 @@ export async function getVisibleEstateIds(user) {
     where: { userId: user.id },
     select: { estateId: true },
   });
-  return links.map((l) => l.estateId);
+  return links.map((link) => link.estateId);
 }
 
 /**
@@ -92,11 +92,11 @@ export async function listEstateTechnicians(user, estateId) {
     },
   });
   return technicians
-    .map((t) => ({
-      id: t.id,
-      fullName: t.fullName,
-      phone: t.phone,
-      openJobs: t._count.assignmentsTaken,
+    .map((technician) => ({
+      id: technician.id,
+      fullName: technician.fullName,
+      phone: technician.phone,
+      openJobs: technician._count.assignmentsTaken,
     }))
     .sort((a, b) => a.openJobs - b.openJobs || a.fullName.localeCompare(b.fullName));
 }
@@ -109,16 +109,16 @@ const isUniqueClash = (err) => err?.code === 'P2002';
 
 const estateInclude = { buildings: { select: { _count: { select: { units: true } } } } };
 
-function toEstate(e) {
+function toEstate(estate) {
   return {
-    id: e.id,
-    name: e.name,
-    address: e.address,
-    city: e.city,
-    state: e.state,
-    buildingCount: e.buildings.length,
-    unitCount: e.buildings.reduce((sum, b) => sum + b._count.units, 0),
-    createdAt: e.createdAt,
+    id: estate.id,
+    name: estate.name,
+    address: estate.address,
+    city: estate.city,
+    state: estate.state,
+    buildingCount: estate.buildings.length,
+    unitCount: estate.buildings.reduce((sum, building) => sum + building._count.units, 0),
+    createdAt: estate.createdAt,
   };
 }
 
@@ -178,13 +178,12 @@ export async function createEstate(input) {
  */
 export async function updateEstate(estateId, changes) {
   try {
-    return toEstate(
-      await prisma.estate.update({
-        where: { id: estateId },
-        data: changes,
-        include: estateInclude,
-      }),
-    );
+    const estate = await prisma.estate.update({
+      where: { id: estateId },
+      data: changes,
+      include: estateInclude,
+    });
+    return toEstate(estate);
   } catch (err) {
     if (err.code === 'P2025') throw notFound('Estate');
     throw err;
@@ -292,15 +291,15 @@ export const reportUrlFor = (qrToken, appUrl = env.APP_URL) =>
 // "Flat 2" before "Flat 10", "Block A" before "Block B".
 const naturally = (a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
 
-function toBuilding(b) {
+function toBuilding(building) {
   return {
-    id: b.id,
-    estateId: b.estateId,
-    name: b.name,
-    unitCount: b._count.units,
-    qrToken: b.qrToken,
-    reportUrl: reportUrlFor(b.qrToken),
-    createdAt: b.createdAt,
+    id: building.id,
+    estateId: building.estateId,
+    name: building.name,
+    unitCount: building._count.units,
+    qrToken: building.qrToken,
+    reportUrl: reportUrlFor(building.qrToken),
+    createdAt: building.createdAt,
   };
 }
 
@@ -310,11 +309,11 @@ function toBuilding(b) {
  */
 export async function listBuildings(user, estateId) {
   await findVisibleEstate(user, estateId);
-  const rows = await prisma.building.findMany({
+  const buildings = await prisma.building.findMany({
     where: { estateId },
     include: { _count: { select: { units: true } } },
   });
-  return rows.map(toBuilding).sort((a, b) => naturally(a.name, b.name));
+  return buildings.map(toBuilding).sort((a, b) => naturally(a.name, b.name));
 }
 
 /**
@@ -327,11 +326,11 @@ export async function listBuildings(user, estateId) {
 export async function createBuilding(user, estateId, { name }) {
   await findVisibleEstate(user, estateId);
   try {
-    const b = await prisma.building.create({
+    const building = await prisma.building.create({
       data: { estateId, name, qrToken: generateQrToken() },
       include: { _count: { select: { units: true } } },
     });
-    return toBuilding(b);
+    return toBuilding(building);
   } catch (err) {
     if (isUniqueClash(err))
       throw alreadyExists(`This estate already has a building called "${name}"`);
@@ -357,16 +356,16 @@ async function findVisibleUnit(user, unitId) {
   return unit;
 }
 
-function toUnit(u) {
+function toUnit(unit) {
   return {
-    id: u.id,
-    buildingId: u.buildingId,
-    label: u.label,
-    qrToken: u.qrToken,
-    reportUrl: reportUrlFor(u.qrToken),
-    openReportCount: u._count.reports,
-    hasOpenRecurrenceAlert: u._count.recurrenceAlerts > 0,
-    createdAt: u.createdAt,
+    id: unit.id,
+    buildingId: unit.buildingId,
+    label: unit.label,
+    qrToken: unit.qrToken,
+    reportUrl: reportUrlFor(unit.qrToken),
+    openReportCount: unit._count.reports,
+    hasOpenRecurrenceAlert: unit._count.recurrenceAlerts > 0,
+    createdAt: unit.createdAt,
   };
 }
 
@@ -386,8 +385,8 @@ const unitCounts = {
  */
 export async function listUnits(user, buildingId) {
   await findVisibleBuilding(user, buildingId);
-  const rows = await prisma.unit.findMany({ where: { buildingId }, include: unitCounts });
-  return rows.map(toUnit).sort((a, b) => naturally(a.label, b.label));
+  const units = await prisma.unit.findMany({ where: { buildingId }, include: unitCounts });
+  return units.map(toUnit).sort((a, b) => naturally(a.label, b.label));
 }
 
 /**
@@ -400,11 +399,11 @@ export async function listUnits(user, buildingId) {
 export async function createUnit(user, buildingId, { label }) {
   const building = await findVisibleBuilding(user, buildingId);
   try {
-    const u = await prisma.unit.create({
+    const unit = await prisma.unit.create({
       data: { buildingId, label, qrToken: generateQrToken() },
       include: unitCounts,
     });
-    return toUnit(u);
+    return toUnit(unit);
   } catch (err) {
     if (isUniqueClash(err)) throw alreadyExists(`${building.name} already has a flat "${label}"`);
     throw err;
@@ -448,8 +447,8 @@ async function renderQr(qrToken, format, name) {
  * @param {'png'|'svg'} format
  */
 export async function getBuildingQr(user, buildingId, format) {
-  const b = await findVisibleBuilding(user, buildingId);
-  return renderQr(b.qrToken, format, `${b.estate.name} ${b.name} common area`);
+  const building = await findVisibleBuilding(user, buildingId);
+  return renderQr(building.qrToken, format, `${building.estate.name} ${building.name} common area`);
 }
 
 /**
@@ -459,8 +458,9 @@ export async function getBuildingQr(user, buildingId, format) {
  * @param {'png'|'svg'} format
  */
 export async function getUnitQr(user, unitId, format) {
-  const u = await findVisibleUnit(user, unitId);
-  return renderQr(u.qrToken, format, `${u.building.estate.name} ${u.building.name} ${u.label}`);
+  const unit = await findVisibleUnit(user, unitId);
+  const name = `${unit.building.estate.name} ${unit.building.name} ${unit.label}`;
+  return renderQr(unit.qrToken, format, name);
 }
 
 // ───────────────────────────── Flat history ─────────────────────────────

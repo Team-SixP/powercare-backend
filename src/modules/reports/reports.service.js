@@ -21,35 +21,36 @@ export const reportSummaryInclude = {
 
 /**
  * The ReportSummary shape of the API. Never includes the reporter's phone or tracking code.
- * @param {object} r a report loaded with reportSummaryInclude
+ * @param {object} report a report loaded with reportSummaryInclude
  */
-export function toReportSummary(r) {
+export function toReportSummary(report) {
   return {
-    id: r.id,
-    reference: formatReportRef(r.number),
-    category: r.category,
-    description: r.description,
-    status: r.status,
-    channel: r.channel,
+    id: report.id,
+    reference: formatReportRef(report.number),
+    category: report.category,
+    description: report.description,
+    status: report.status,
+    channel: report.channel,
     location: {
-      estateId: r.estateId,
-      estateName: r.estate.name,
-      buildingId: r.buildingId,
-      buildingName: r.building.name,
-      unitId: r.unitId,
-      unitLabel: r.unit?.label ?? null,
+      estateId: report.estateId,
+      estateName: report.estate.name,
+      buildingId: report.buildingId,
+      buildingName: report.building.name,
+      unitId: report.unitId,
+      unitLabel: report.unit?.label ?? null,
     },
-    isPotentiallyDangerous: r.isPotentiallyDangerous,
-    keywordFlags: r.keywordFlags,
-    confirmedSeverity: r.confirmedSeverity,
-    triageStatus: r.triage?.status ?? 'PENDING',
-    suggestedSeverity: r.triage?.status === 'COMPLETED' ? r.triage.suggestedSeverity : null,
-    incident: r.incident
-      ? { id: r.incident.id, reference: formatIncidentRef(r.incident.number) }
+    isPotentiallyDangerous: report.isPotentiallyDangerous,
+    keywordFlags: report.keywordFlags,
+    confirmedSeverity: report.confirmedSeverity,
+    triageStatus: report.triage?.status ?? 'PENDING',
+    suggestedSeverity:
+      report.triage?.status === 'COMPLETED' ? report.triage.suggestedSeverity : null,
+    incident: report.incident
+      ? { id: report.incident.id, reference: formatIncidentRef(report.incident.number) }
       : null,
-    photoCount: r._count.photos,
-    createdAt: r.createdAt,
-    resolvedAt: r.resolvedAt,
+    photoCount: report._count.photos,
+    createdAt: report.createdAt,
+    resolvedAt: report.resolvedAt,
   };
 }
 
@@ -58,11 +59,11 @@ export function toReportSummary(r) {
  * @param {string} reportId
  */
 export async function getReportSummary(reportId) {
-  const r = await prisma.report.findUnique({
+  const report = await prisma.report.findUnique({
     where: { id: reportId },
     include: reportSummaryInclude,
   });
-  return r && toReportSummary(r);
+  return report && toReportSummary(report);
 }
 
 /**
@@ -111,18 +112,18 @@ const person = { select: { id: true, fullName: true } };
  * @throws {AppError} 403 FORBIDDEN for an estate the user is not linked to
  */
 export async function listReports(user, query) {
-  const where = {
-    ...(await estateFilter(user, query.estateId)),
-    ...(query.buildingId && { buildingId: query.buildingId }),
-    ...(query.unitId && { unitId: query.unitId }),
-    ...(query.status && { status: { in: query.status } }),
-    ...(query.category && { category: query.category }),
-    ...(query.dangerous !== undefined && { isPotentiallyDangerous: query.dangerous }),
-    ...(query.incidentId && { incidentId: query.incidentId }),
-    ...((query.from || query.to) && {
-      createdAt: { ...(query.from && { gte: query.from }), ...(query.to && { lte: query.to }) },
-    }),
-  };
+  const where = { ...(await estateFilter(user, query.estateId)) };
+  if (query.buildingId) where.buildingId = query.buildingId;
+  if (query.unitId) where.unitId = query.unitId;
+  if (query.status) where.status = { in: query.status };
+  if (query.category) where.category = query.category;
+  if (query.dangerous !== undefined) where.isPotentiallyDangerous = query.dangerous;
+  if (query.incidentId) where.incidentId = query.incidentId;
+  if (query.from || query.to) {
+    where.createdAt = {};
+    if (query.from) where.createdAt.gte = query.from;
+    if (query.to) where.createdAt.lte = query.to;
+  }
   const [rows, total] = await prisma.$transaction([
     prisma.report.findMany({
       where,
@@ -153,7 +154,7 @@ async function findVisible(user, reportId) {
  */
 export async function getReport(user, reportId) {
   await findVisible(user, reportId);
-  const r = await prisma.report.findUnique({
+  const report = await prisma.report.findUnique({
     where: { id: reportId },
     include: {
       ...reportSummaryInclude,
@@ -164,37 +165,37 @@ export async function getReport(user, reportId) {
       assignments: { include: assignmentInclude, orderBy: { assignedAt: 'asc' } },
     },
   });
-  const t = r.triage;
+  const triage = report.triage;
   return {
-    ...toReportSummary(r),
-    reporterName: r.reporterName,
-    reporterPhone: r.reporterPhone,
-    photos: r.photos.map((p) => ({
-      id: p.id,
-      url: p.url,
-      mimeType: p.mimeType,
-      sizeBytes: p.sizeBytes,
+    ...toReportSummary(report),
+    reporterName: report.reporterName,
+    reporterPhone: report.reporterPhone,
+    photos: report.photos.map((photo) => ({
+      id: photo.id,
+      url: photo.url,
+      mimeType: photo.mimeType,
+      sizeBytes: photo.sizeBytes,
     })),
-    triage: t && {
-      status: t.status,
-      suggestedCategory: t.suggestedCategory,
-      suggestedSeverity: t.suggestedSeverity,
-      dangerFlags: t.dangerFlags,
-      confidence: t.confidence,
-      modelVersion: t.modelVersion,
-      completedAt: t.completedAt,
+    triage: triage && {
+      status: triage.status,
+      suggestedCategory: triage.suggestedCategory,
+      suggestedSeverity: triage.suggestedSeverity,
+      dangerFlags: triage.dangerFlags,
+      confidence: triage.confidence,
+      modelVersion: triage.modelVersion,
+      completedAt: triage.completedAt,
     },
-    severityConfirmedBy: r.severityConfirmedBy,
-    severityConfirmedAt: r.severityConfirmedAt,
-    severityNote: r.severityNote,
-    statusHistory: r.statusHistory.map((h) => ({
-      fromStatus: h.fromStatus,
-      toStatus: h.toStatus,
-      changedBy: h.changedBy,
-      note: h.note,
-      createdAt: h.createdAt,
+    severityConfirmedBy: report.severityConfirmedBy,
+    severityConfirmedAt: report.severityConfirmedAt,
+    severityNote: report.severityNote,
+    statusHistory: report.statusHistory.map((entry) => ({
+      fromStatus: entry.fromStatus,
+      toStatus: entry.toStatus,
+      changedBy: entry.changedBy,
+      note: entry.note,
+      createdAt: entry.createdAt,
     })),
-    assignments: r.assignments.map(toAssignmentResponse),
+    assignments: report.assignments.map(toAssignmentResponse),
   };
 }
 

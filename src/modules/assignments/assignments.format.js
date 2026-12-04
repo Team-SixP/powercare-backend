@@ -2,7 +2,8 @@
 import { FAULT_CATEGORIES } from '../../lib/choices.js';
 import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
 
-const categoryLabel = (v) => FAULT_CATEGORIES.find((c) => c.value === v)?.label ?? v;
+const categoryLabel = (category) =>
+  FAULT_CATEGORIES.find((option) => option.value === category)?.label ?? category;
 
 const person = { select: { id: true, fullName: true } };
 const activeOnly = { isActive: true };
@@ -41,74 +42,76 @@ export const assignmentInclude = {
 };
 
 /** The job's state, from its timestamps. */
-export function assignmentState(a) {
-  if (!a.isActive) return 'REASSIGNED';
-  if (a.confirmedAt) return 'CONFIRMED';
-  if (a.completedAt) return 'AWAITING_CONFIRMATION';
-  if (a.startedAt) return 'IN_PROGRESS';
+export function assignmentState(assignment) {
+  if (!assignment.isActive) return 'REASSIGNED';
+  if (assignment.confirmedAt) return 'CONFIRMED';
+  if (assignment.completedAt) return 'AWAITING_CONFIRMATION';
+  if (assignment.startedAt) return 'IN_PROGRESS';
   return 'ASSIGNED';
 }
 
-function target(a) {
-  if (a.incident) {
-    const i = a.incident;
+function target(assignment) {
+  if (assignment.incident) {
+    const incident = assignment.incident;
     return {
       kind: 'INCIDENT',
-      id: i.id,
-      reference: formatIncidentRef(i.number),
-      title: i.title,
-      status: i.status,
+      id: incident.id,
+      reference: formatIncidentRef(incident.number),
+      title: incident.title,
+      status: incident.status,
       location: {
-        estateId: i.estateId,
-        estateName: i.estate.name,
-        buildingId: i.buildingId,
-        buildingName: i.building?.name ?? null,
+        estateId: incident.estateId,
+        estateName: incident.estate.name,
+        buildingId: incident.buildingId,
+        buildingName: incident.building?.name ?? null,
         unitId: null,
         unitLabel: null,
       },
     };
   }
-  const r = a.report;
+  const report = assignment.report;
+  let title = `${categoryLabel(report.category)} — ${report.building.name}`;
+  if (report.unit) title += `, Flat ${report.unit.label}`;
   return {
     kind: 'REPORT',
-    id: r.id,
-    reference: formatReportRef(r.number),
-    title: `${categoryLabel(r.category)} — ${r.building.name}${r.unit ? `, Flat ${r.unit.label}` : ''}`,
-    status: r.status,
+    id: report.id,
+    reference: formatReportRef(report.number),
+    title,
+    status: report.status,
     location: {
-      estateId: r.estateId,
-      estateName: r.estate.name,
-      buildingId: r.buildingId,
-      buildingName: r.building.name,
-      unitId: r.unitId,
-      unitLabel: r.unit?.label ?? null,
+      estateId: report.estateId,
+      estateName: report.estate.name,
+      buildingId: report.buildingId,
+      buildingName: report.building.name,
+      unitId: report.unitId,
+      unitLabel: report.unit?.label ?? null,
     },
   };
 }
 
 /**
  * The Assignment shape of the API.
- * @param {object} a an assignment loaded with assignmentInclude
+ * @param {object} assignment an assignment loaded with assignmentInclude
  */
-export function toAssignmentResponse(a) {
+export function toAssignmentResponse(assignment) {
   return {
-    id: a.id,
-    state: assignmentState(a),
-    target: target(a),
-    technician: a.technician,
-    assignedBy: a.assignedBy,
-    note: a.note,
-    isActive: a.isActive,
-    assignedAt: a.assignedAt,
-    startedAt: a.startedAt,
-    completedAt: a.completedAt,
-    workDone: a.workDone,
-    confirmedAt: a.confirmedAt,
-    confirmedBy: a.confirmedBy,
-    sentBackReason: a.sentBackReason,
-    sentBackAt: a.sentBackAt,
-    reassignedAt: a.reassignedAt,
-    reassignedReason: a.reassignedReason,
+    id: assignment.id,
+    state: assignmentState(assignment),
+    target: target(assignment),
+    technician: assignment.technician,
+    assignedBy: assignment.assignedBy,
+    note: assignment.note,
+    isActive: assignment.isActive,
+    assignedAt: assignment.assignedAt,
+    startedAt: assignment.startedAt,
+    completedAt: assignment.completedAt,
+    workDone: assignment.workDone,
+    confirmedAt: assignment.confirmedAt,
+    confirmedBy: assignment.confirmedBy,
+    sentBackReason: assignment.sentBackReason,
+    sentBackAt: assignment.sentBackAt,
+    reassignedAt: assignment.reassignedAt,
+    reassignedReason: assignment.reassignedReason,
   };
 }
 

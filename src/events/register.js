@@ -18,12 +18,12 @@ const inFlight = new Set();
  * and never reaches the request that emitted the event.
  * @param {string} event
  * @param {string} name
- * @param {(payload: any) => Promise<unknown>} fn
+ * @param {(payload: any) => Promise<unknown>} handler
  */
-function on(event, name, fn) {
+function on(event, name, handler) {
   eventBus.on(event, (payload) => {
     const run = Promise.resolve()
-      .then(() => fn(payload))
+      .then(() => handler(payload))
       .catch((err) => {
         logger.error(
           { err, handler: name, event, reportId: payload?.reportId },

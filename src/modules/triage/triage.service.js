@@ -28,43 +28,43 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
     },
   });
   if (!report) return null;
-  const base = {
+  const summary = {
     reportId,
     estateId: report.estateId,
     keywordFlagged: report.isPotentiallyDangerous,
   };
 
   try {
-    const { result, attempts } = await request({
+    const { result: suggestion, attempts } = await request({
       reportId,
       description: report.description,
       category: report.category,
     });
-    const data = {
+    const triageFields = {
       status: 'COMPLETED',
-      suggestedCategory: result.suggestedCategory,
-      suggestedSeverity: result.urgency,
-      dangerFlags: result.dangerFlags,
-      confidence: result.confidence,
-      modelVersion: result.modelVersion,
+      suggestedCategory: suggestion.suggestedCategory,
+      suggestedSeverity: suggestion.urgency,
+      dangerFlags: suggestion.dangerFlags,
+      confidence: suggestion.confidence,
+      modelVersion: suggestion.modelVersion,
       attempts,
       lastError: null,
       completedAt: new Date(),
     };
     await prisma.triageResult.upsert({
       where: { reportId },
-      create: { reportId, ...data },
-      update: data,
+      create: { reportId, ...triageFields },
+      update: triageFields,
     });
     return {
-      ...base,
+      ...summary,
       status: 'COMPLETED',
-      suggestedSeverity: result.urgency,
-      dangerFlags: result.dangerFlags,
-      confidence: result.confidence,
+      suggestedSeverity: suggestion.urgency,
+      dangerFlags: suggestion.dangerFlags,
+      confidence: suggestion.confidence,
     };
   } catch (err) {
-    const data = {
+    const triageFields = {
       status: 'FAILED',
       attempts: err.attempts ?? 1,
       lastError: String(err.message ?? 'Unknown error').slice(0, 300),
@@ -72,12 +72,15 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
     };
     await prisma.triageResult.upsert({
       where: { reportId },
-      create: { reportId, ...data },
-      update: data,
+      create: { reportId, ...triageFields },
+      update: triageFields,
     });
-    logger.warn({ reportId, attempts: data.attempts, reason: data.lastError }, 'AI triage failed');
+    logger.warn(
+      { reportId, attempts: triageFields.attempts, reason: triageFields.lastError },
+      'AI triage failed',
+    );
     return {
-      ...base,
+      ...summary,
       status: 'FAILED',
       suggestedSeverity: null,
       dangerFlags: [],

@@ -23,7 +23,8 @@ export function isGridOutage(buildingIds, minBuildings) {
   return new Set(buildingIds).size >= minBuildings;
 }
 
-const categoryLabel = (value) => FAULT_CATEGORIES.find((c) => c.value === value)?.label ?? value;
+const categoryLabel = (category) =>
+  FAULT_CATEGORIES.find((option) => option.value === category)?.label ?? category;
 
 /**
  * Title shown on the status board.

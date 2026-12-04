@@ -82,8 +82,9 @@ const GENERAL_ADVICE =
 export function checkDanger({ description, category }) {
   const text = description.toLowerCase();
   const matched = DANGER_RULES.filter((rule) => {
-    if (!rule.patterns.some((p) => p.test(text))) return false;
-    const excused = rule.unless?.some((p) => p.test(text)) && !rule.unlessAlso?.test(text);
+    if (!rule.patterns.some((pattern) => pattern.test(text))) return false;
+    const excused =
+      rule.unless?.some((pattern) => pattern.test(text)) && !rule.unlessAlso?.test(text);
     return !excused;
   });
   const keywordFlags = matched.map((rule) => rule.flag);

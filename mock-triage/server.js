@@ -117,9 +117,9 @@ app.post('/triage', async (req, res) => {
       .json({ error: { code: 'MOCK_FAILURE', message: 'Simulated triage failure' } });
   }
 
-  const result = triage(parsed.data);
-  logger.info({ reportId: parsed.data.reportId, ...result }, 'mock triage');
-  return res.json(result);
+  const answer = triage(parsed.data);
+  logger.info({ reportId: parsed.data.reportId, ...answer }, 'mock triage');
+  return res.json(answer);
 });
 
 app.listen(env.MOCK_TRIAGE_PORT, () => {

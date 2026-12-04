@@ -17,7 +17,7 @@ import {
 
 /** @param {(event: string, name: string, fn: Function) => void} on */
 export function registerNotificationEvents(on) {
-  on(EVENTS.REPORT_CREATED, 'notify-report', (e) => notifyReportCreated(e, isGroupable));
+  on(EVENTS.REPORT_CREATED, 'notify-report', (event) => notifyReportCreated(event, isGroupable));
   on(EVENTS.INCIDENT_CREATED, 'notify-incident', notifyIncidentChange);
   on(EVENTS.INCIDENT_UPDATED, 'notify-incident', notifyIncidentChange);
   on(EVENTS.RECURRENCE_ALERT, 'notify-recurrence', notifyRecurrence);
@@ -63,19 +63,17 @@ export function registerRealtimeEvents(on) {
     if (alert) publish('recurrence.alert', alert, { estateId, roles: MANAGERS });
   });
 
-  const jobChanged =
-    (name) =>
-    async ({ assignmentId, estateId, technicianId }) => {
-      if (streamCount() === 0) return;
-      const job = await getAssignmentForEvent(assignmentId);
-      if (!job) return;
-      publish(name, job, { userId: technicianId });
-      publish(name, job, { estateId, roles: MANAGERS });
-    };
-  on(EVENTS.ASSIGNMENT_CREATED, 'live-job', jobChanged('assignment.created'));
-  on(EVENTS.ASSIGNMENT_UPDATED, 'live-job', jobChanged('assignment.updated'));
+  const publishJob = async (eventName, { assignmentId, estateId, technicianId }) => {
+    if (streamCount() === 0) return;
+    const job = await getAssignmentForEvent(assignmentId);
+    if (!job) return;
+    publish(eventName, job, { userId: technicianId });
+    publish(eventName, job, { estateId, roles: MANAGERS });
+  };
+  on(EVENTS.ASSIGNMENT_CREATED, 'live-job', (event) => publishJob('assignment.created', event));
+  on(EVENTS.ASSIGNMENT_UPDATED, 'live-job', (event) => publishJob('assignment.updated', event));
 
-  on(EVENTS.NOTIFICATION_CREATED, 'live-notification', (n) => {
-    publish('notification', toNotificationResponse(n), { userId: n.userId });
+  on(EVENTS.NOTIFICATION_CREATED, 'live-notification', (notification) => {
+    publish('notification', toNotificationResponse(notification), { userId: notification.userId });
   });
 }

@@ -101,21 +101,21 @@ export async function resolveQrCode(qrToken) {
 async function savePhotos(report, files) {
   if (files.length === 0) return 0;
   const ref = formatReportRef(report.number).toLowerCase();
-  const results = await Promise.allSettled(
+  const uploads = await Promise.allSettled(
     files.map((file, i) => uploadImage(file.buffer, `${ref}-${i + 1}`)),
   );
   const rows = [];
-  results.forEach((result, i) => {
-    if (result.status === 'fulfilled') {
+  uploads.forEach((upload, i) => {
+    if (upload.status === 'fulfilled') {
       rows.push({
         reportId: report.id,
-        url: result.value.url,
-        publicId: result.value.publicId,
+        url: upload.value.url,
+        publicId: upload.value.publicId,
         mimeType: files[i].mimetype,
         sizeBytes: files[i].size,
       });
     } else {
-      logger.error({ err: result.reason, reportId: report.id }, 'Photo upload failed');
+      logger.error({ err: upload.reason, reportId: report.id }, 'Photo upload failed');
     }
   });
   if (rows.length > 0) await prisma.reportPhoto.createMany({ data: rows });
@@ -188,21 +188,21 @@ export async function createReport(input, files = []) {
  */
 export async function trackReport({ reference, trackingCode }) {
   const number = parseReportRef(reference);
-  const report =
-    number === null
-      ? null
-      : await prisma.report.findUnique({
-          where: { number },
-          include: {
-            building: { select: { name: true } },
-            unit: { select: { label: true } },
-            incident: { select: { number: true, title: true, status: true, reportCount: true } },
-            statusHistory: {
-              orderBy: { createdAt: 'asc' },
-              select: { toStatus: true, createdAt: true },
-            },
-          },
-        });
+  let report = null;
+  if (number !== null) {
+    report = await prisma.report.findUnique({
+      where: { number },
+      include: {
+        building: { select: { name: true } },
+        unit: { select: { label: true } },
+        incident: { select: { number: true, title: true, status: true, reportCount: true } },
+        statusHistory: {
+          orderBy: { createdAt: 'asc' },
+          select: { toStatus: true, createdAt: true },
+        },
+      },
+    });
+  }
   const codeOk = await bcrypt.compare(
     normalizeTrackingCode(trackingCode),
     report?.trackingCodeHash ?? DUMMY_HASH,
@@ -222,7 +222,7 @@ export async function trackReport({ reference, trackingCode }) {
       status: report.incident.status,
       reportCount: report.incident.reportCount,
     },
-    history: report.statusHistory.map((h) => ({ status: h.toStatus, at: h.createdAt })),
+    history: report.statusHistory.map((entry) => ({ status: entry.toStatus, at: entry.createdAt })),
     createdAt: report.createdAt,
     resolvedAt: report.resolvedAt,
   };

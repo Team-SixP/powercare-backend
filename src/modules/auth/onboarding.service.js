@@ -35,11 +35,8 @@ const isPending = (user) => Boolean(user?.isActive && user.passwordHash === null
 /** Activated and allowed in: can reset a forgotten password. */
 const isActivated = (user) => Boolean(user?.isActive && user.passwordHash !== null);
 
-const escapeHtml = (s) =>
-  String(s).replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
 
 const EMAIL_COPY = {
   [ACTIVATE]: {
@@ -77,9 +74,12 @@ export function buildCodeEmail(purpose, user, code, appUrl = env.APP_URL) {
   const link = appUrl ? `${appUrl}${copy.path}?email=${encodeURIComponent(user.email)}` : null;
   const expiry = `The code expires in ${CODE_TTL_MINUTES} minutes; you can ask for a new one from the same screen.`;
 
+  const howTo = link
+    ? `${copy.button}: ${link}\n${copy.steps}\n\n`
+    : `${copy.noButton} ${copy.steps}\n\n`;
   const text =
     `Hello ${user.fullName},\n\n${copy.intro}\n\n${copy.codeLabel}: ${code}\n\n` +
-    (link ? `${copy.button}: ${link}\n${copy.steps}\n\n` : `${copy.noButton} ${copy.steps}\n\n`) +
+    howTo +
     `${expiry}\n\n${copy.ignore}\n`;
 
   const button = link
@@ -140,9 +140,9 @@ async function issueCodeWithCooldown(user, purpose) {
     where: { userId: user.id, purpose },
     orderBy: { createdAt: 'desc' },
   });
-  const cooling =
+  const coolingDown =
     latest && Date.now() - latest.createdAt.getTime() < RESEND_COOLDOWN_SECONDS * 1000;
-  if (!cooling) await issueCode(user, purpose);
+  if (!coolingDown) await issueCode(user, purpose);
 }
 
 /**
@@ -159,10 +159,10 @@ async function consumeCode(user, purpose, code) {
 
   if (!codeMatches(code, stored.codeHash)) {
     const attempts = stored.attempts + 1;
-    await prisma.oneTimeCode.update({
-      where: { id: stored.id },
-      data: { attempts, ...(attempts >= MAX_ATTEMPTS && { consumedAt: now }) },
-    });
+    const changes = { attempts };
+    // Too many wrong guesses burns the code.
+    if (attempts >= MAX_ATTEMPTS) changes.consumedAt = now;
+    await prisma.oneTimeCode.update({ where: { id: stored.id }, data: changes });
     throw invalidCode();
   }
 
@@ -269,16 +269,16 @@ export async function verifyResetCode({ email, code }) {
  * @throws {AppError} 400 INVALID_RESET_TOKEN
  */
 export async function resetPassword({ resetToken, password }) {
-  let current;
+  let user;
   const userId = await verifyResetToken(resetToken, async (id) => {
-    current = await prisma.user.findUnique({ where: { id } });
-    return current?.isActive ? current : null;
+    user = await prisma.user.findUnique({ where: { id } });
+    return user?.isActive ? user : null;
   });
   const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   // Compare-and-set on the old hash: two requests with the same token can't both succeed.
   const { count } = await prisma.user.updateMany({
-    where: { id: userId, passwordHash: current.passwordHash, isActive: true },
+    where: { id: userId, passwordHash: user.passwordHash, isActive: true },
     data: { passwordHash },
   });
   if (count === 0) {

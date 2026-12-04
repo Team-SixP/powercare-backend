@@ -4,7 +4,10 @@ import { FAULT_CATEGORIES, values } from '../../lib/choices.js';
 
 // Multipart sends empty inputs as "": treat them as not given.
 const blankToUndefined = (schema) =>
-  z.preprocess((v) => (typeof v === 'string' && v.trim() === '' ? undefined : v), schema);
+  z.preprocess(
+    (input) => (typeof input === 'string' && input.trim() === '' ? undefined : input),
+    schema,
+  );
 
 export const qrTokenParams = z.object({
   qrToken: z.string().regex(/^[\w-]{8,64}$/, 'is not a valid QR code'),
@@ -13,13 +16,13 @@ export const qrTokenParams = z.object({
 /** Nigerian mobile numbers: 08031234567, +2348031234567 or 2348031234567. Stored as +234… */
 const nigerianPhone = z
   .string()
-  .transform((v) => v.replace(/[\s()-]/g, ''))
+  .transform((phone) => phone.replace(/[\s()-]/g, ''))
   .pipe(
     z
       .string()
       .regex(/^(\+?234|0)[789][01]\d{8}$/, 'must be a Nigerian mobile number, e.g. 08031234567'),
   )
-  .transform((v) => `+234${v.replace(/^(\+?234|0)/, '')}`);
+  .transform((phone) => `+234${phone.replace(/^(\+?234|0)/, '')}`);
 
 export const createReportBody = z.object({
   qrToken: z.string().regex(/^[\w-]{8,64}$/, 'is not a valid QR code'),
@@ -34,7 +37,7 @@ export const trackBody = z.object({
     .string()
     .trim()
     .regex(/^PCN-\d{6,9}$/i, 'must look like PCN-000123')
-    .transform((v) => v.toUpperCase()),
+    .transform((reference) => reference.toUpperCase()),
   trackingCode: z
     .string()
     .trim()

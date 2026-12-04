@@ -19,7 +19,7 @@ export const setPasswordBody = z.object({
   password: z
     .string()
     .min(8, 'must be at least 8 characters')
-    .refine((p) => Buffer.byteLength(p) <= 72, 'must be at most 72 bytes'),
+    .refine((password) => Buffer.byteLength(password) <= 72, 'must be at most 72 bytes'),
 });
 
 export const resetPasswordBody = z.object({
@@ -27,7 +27,7 @@ export const resetPasswordBody = z.object({
   password: z
     .string()
     .min(8, 'must be at least 8 characters')
-    .refine((p) => Buffer.byteLength(p) <= 72, 'must be at most 72 bytes'),
+    .refine((password) => Buffer.byteLength(password) <= 72, 'must be at most 72 bytes'),
 });
 
 export const loginBody = z.object({

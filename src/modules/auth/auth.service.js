@@ -101,7 +101,7 @@ export async function refresh(refreshToken) {
   }
   if (stored.expiresAt <= now || !stored.user.isActive) throw invalidSession();
 
-  const next = await prisma.$transaction(async (tx) => {
+  const newRefreshToken = await prisma.$transaction(async (tx) => {
     // Only one request can claim a token, even if two arrive at once.
     const { count } = await tx.refreshToken.updateMany({
       where: { id: stored.id, revokedAt: null },
@@ -110,12 +110,12 @@ export async function refresh(refreshToken) {
     if (count === 0) return null;
     return issueRefreshToken(tx, stored.userId);
   });
-  if (!next) {
+  if (!newRefreshToken) {
     await revokeAllSessions(stored.userId, now);
     logger.warn({ userId: stored.userId }, 'Refresh token used twice; all sessions revoked');
     throw invalidSession();
   }
-  return session(stored.user, next);
+  return session(stored.user, newRefreshToken);
 }
 
 /**

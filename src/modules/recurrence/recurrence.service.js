@@ -75,22 +75,22 @@ const alertInclude = {
 };
 
 /** The RecurrenceAlert shape of the API (alert loaded with unit.building and acknowledgedBy). */
-export function toRecurrenceAlert(a) {
+export function toRecurrenceAlert(alert) {
   return {
-    id: a.id,
-    unit: { id: a.unit.id, label: a.unit.label, buildingName: a.unit.building.name },
-    category: a.category,
-    occurrenceCount: a.occurrenceCount,
-    threshold: a.threshold,
-    windowDays: a.windowDays,
-    firstOccurrenceAt: a.firstOccurrenceAt,
-    lastOccurrenceAt: a.lastOccurrenceAt,
-    status: a.status,
-    acknowledgedBy: a.acknowledgedBy,
-    acknowledgedAt: a.acknowledgedAt,
-    note: a.note,
-    updatedAt: a.updatedAt,
-    createdAt: a.createdAt,
+    id: alert.id,
+    unit: { id: alert.unit.id, label: alert.unit.label, buildingName: alert.unit.building.name },
+    category: alert.category,
+    occurrenceCount: alert.occurrenceCount,
+    threshold: alert.threshold,
+    windowDays: alert.windowDays,
+    firstOccurrenceAt: alert.firstOccurrenceAt,
+    lastOccurrenceAt: alert.lastOccurrenceAt,
+    status: alert.status,
+    acknowledgedBy: alert.acknowledgedBy,
+    acknowledgedAt: alert.acknowledgedAt,
+    note: alert.note,
+    updatedAt: alert.updatedAt,
+    createdAt: alert.createdAt,
   };
 }
 
@@ -99,11 +99,11 @@ export function toRecurrenceAlert(a) {
  * @param {string} alertId
  */
 export async function getRecurrenceAlert(alertId) {
-  const a = await prisma.recurrenceAlert.findUnique({
+  const alert = await prisma.recurrenceAlert.findUnique({
     where: { id: alertId },
     include: alertInclude,
   });
-  return a && toRecurrenceAlert(a);
+  return alert && toRecurrenceAlert(alert);
 }
 
 // ───────────────────────────── Staff endpoints ─────────────────────────────
@@ -119,11 +119,9 @@ const ALERT_ORDER = ['OPEN', 'ACKNOWLEDGED', 'INSPECTION_SCHEDULED', 'CLOSED'];
  */
 export async function listRecurrenceAlerts(user, query) {
   const scope = await estateFilter(user, query.estateId);
-  const where = {
-    status: query.status ?? 'OPEN',
-    ...(scope.estateId && { unit: { building: { estateId: scope.estateId } } }),
-  };
-  const [rows, total] = await prisma.$transaction([
+  const where = { status: query.status ?? 'OPEN' };
+  if (scope.estateId) where.unit = { building: { estateId: scope.estateId } };
+  const [alerts, total] = await prisma.$transaction([
     prisma.recurrenceAlert.findMany({
       where,
       include: alertInclude,
@@ -132,7 +130,7 @@ export async function listRecurrenceAlerts(user, query) {
     }),
     prisma.recurrenceAlert.count({ where }),
   ]);
-  return { data: rows.map(toRecurrenceAlert), meta: toPageMeta(query, total) };
+  return { data: alerts.map(toRecurrenceAlert), meta: toPageMeta(query, total) };
 }
 
 /**
@@ -159,15 +157,16 @@ export async function updateRecurrenceAlert(user, alertId, { status, note }) {
       `Cannot move from ${alert.status} to ${status}`,
     );
   }
-  const firstAck = alert.status === 'OPEN';
+  const changes = { status };
+  if (note !== undefined) changes.note = note;
+  if (alert.status === 'OPEN') {
+    changes.acknowledgedById = user.id;
+    changes.acknowledgedAt = new Date();
+  }
   // Compare-and-set so two managers can't both move it.
   const { count } = await prisma.recurrenceAlert.updateMany({
     where: { id: alertId, status: alert.status },
-    data: {
-      status,
-      ...(note !== undefined && { note }),
-      ...(firstAck && { acknowledgedById: user.id, acknowledgedAt: new Date() }),
-    },
+    data: changes,
   });
   if (count === 0) {
     throw new AppError(

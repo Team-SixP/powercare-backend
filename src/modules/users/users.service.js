@@ -31,29 +31,27 @@ const notFound = () => new AppError(404, 'NOT_FOUND', 'User not found');
 
 /**
  * Lists staff accounts.
- * @param {{ role?: string, estateId?: string, search?: string, page: number, pageSize: number }} q
+ * @param {{ role?: string, estateId?: string, search?: string, page: number, pageSize: number }} query
  */
-export async function listUsers(q) {
-  const where = {
-    role: q.role ?? { in: ['ADMIN', 'MANAGER', 'TECHNICIAN'] },
-    ...(q.estateId && { estateRoles: { some: { estateId: q.estateId } } }),
-    ...(q.search && {
-      OR: [
-        { fullName: { contains: q.search, mode: 'insensitive' } },
-        { email: { contains: q.search, mode: 'insensitive' } },
-      ],
-    }),
-  };
+export async function listUsers(query) {
+  const where = { role: query.role ?? { in: ['ADMIN', 'MANAGER', 'TECHNICIAN'] } };
+  if (query.estateId) where.estateRoles = { some: { estateId: query.estateId } };
+  if (query.search) {
+    where.OR = [
+      { fullName: { contains: query.search, mode: 'insensitive' } },
+      { email: { contains: query.search, mode: 'insensitive' } },
+    ];
+  }
   const [users, total] = await prisma.$transaction([
     prisma.user.findMany({
       where,
       include: userWithEstates,
       orderBy: { fullName: 'asc' },
-      ...toSkipTake(q),
+      ...toSkipTake(query),
     }),
     prisma.user.count({ where }),
   ]);
-  return { data: users.map(toUserResponse), meta: toPageMeta(q, total) };
+  return { data: users.map(toUserResponse), meta: toPageMeta(query, total) };
 }
 
 /** @param {string} userId */
@@ -72,8 +70,8 @@ export async function getUser(userId) {
 export async function createUser(input) {
   const estateIds = input.role === 'ADMIN' ? [] : [...new Set(input.estateIds)];
   if (estateIds.length > 0) {
-    const found = await prisma.estate.count({ where: { id: { in: estateIds } } });
-    if (found !== estateIds.length) {
+    const knownEstates = await prisma.estate.count({ where: { id: { in: estateIds } } });
+    if (knownEstates !== estateIds.length) {
       throw new AppError(400, 'UNKNOWN_ESTATE', 'One or more estates do not exist');
     }
   }
@@ -118,9 +116,9 @@ export async function updateUser(userId, changes, actor) {
   const existing = await prisma.user.findUnique({ where: { id: userId } });
   if (!existing || existing.role === 'RESIDENT') throw notFound();
 
-  const data = { ...changes };
+  const updates = { ...changes };
   const emailChanged = changes.email !== undefined && changes.email !== existing.email;
-  if (changes.email !== undefined && !emailChanged) delete data.email;
+  if (changes.email !== undefined && !emailChanged) delete updates.email;
   if (emailChanged) {
     if (existing.passwordHash !== null) {
       throw new AppError(
@@ -131,14 +129,14 @@ export async function updateUser(userId, changes, actor) {
     }
     const taken = await prisma.user.findUnique({ where: { email: changes.email } });
     if (taken) throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
-    data.emailVerifiedAt = null;
+    updates.emailVerifiedAt = null;
   }
 
   try {
     const user = await prisma.$transaction(async (tx) => {
       const updated = await tx.user.update({
         where: { id: userId },
-        data,
+        data: updates,
         include: userWithEstates,
       });
       if (changes.isActive === false) {

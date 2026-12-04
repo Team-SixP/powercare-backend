@@ -5,7 +5,7 @@ import { pageQuery } from '../../lib/pagination.js';
 export const listNotificationsQuery = z.object({
   unread: z
     .enum(['true', 'false'])
-    .transform((v) => v === 'true')
+    .transform((unread) => unread === 'true')
     .optional(),
   ...pageQuery,
 });

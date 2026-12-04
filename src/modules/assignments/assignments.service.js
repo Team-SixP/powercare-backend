@@ -67,10 +67,7 @@ async function moveTarget(tx, job, from, to, by) {
   }
 }
 
-/**
- * Compare-and-set on the job: only succeeds if it is still in the expected state.
- * @returns {Promise<void>}
- */
+/** Compare-and-set on the job: only succeeds if it is still in the expected state. */
 async function updateJobIf(tx, id, where, data, message) {
   const { count } = await tx.assignment.updateMany({
     where: { id, isActive: true, ...where },
@@ -105,12 +102,15 @@ export async function createAssignment(
   { incidentId, reportId, technicianId, note, reassignReason },
 ) {
   const kind = incidentId ? 'Incident' : 'Report';
-  const target = incidentId
-    ? await prisma.incident.findUnique({ where: { id: incidentId } })
-    : await prisma.report.findUnique({
-        where: { id: reportId },
-        include: { incident: { select: { number: true } } },
-      });
+  let target;
+  if (incidentId) {
+    target = await prisma.incident.findUnique({ where: { id: incidentId } });
+  } else {
+    target = await prisma.report.findUnique({
+      where: { id: reportId },
+      include: { incident: { select: { number: true } } },
+    });
+  }
   if (!target || !(await canSeeEstate(user, target.estateId))) throw notFound(kind);
   if (reportId && target.incidentId) {
     throw new AppError(
@@ -182,10 +182,10 @@ export async function createAssignment(
     }
     throw err;
   }
-  const full = await loadJob(job.id);
+  const createdJob = await loadJob(job.id);
   if (replaced) announce(await loadJob(replaced.id), 'reassigned');
-  announce(full, 'created');
-  return toAssignmentResponse(full);
+  announce(createdJob, 'created');
+  return toAssignmentResponse(createdJob);
 }
 
 /**
@@ -311,20 +311,14 @@ async function page(where, query) {
  */
 export async function listAssignments(user, query) {
   const scope = await estateFilter(user, query.estateId);
-  const where = {
-    AND: [
-      scope.estateId
-        ? {
-            OR: [
-              { incident: { estateId: scope.estateId } },
-              { report: { estateId: scope.estateId } },
-            ],
-          }
-        : {},
-      query.technicianId ? { technicianId: query.technicianId } : {},
-      stateFilter(query.state),
-    ],
-  };
+  let estateCondition = {};
+  if (scope.estateId) {
+    estateCondition = {
+      OR: [{ incident: { estateId: scope.estateId } }, { report: { estateId: scope.estateId } }],
+    };
+  }
+  const technicianCondition = query.technicianId ? { technicianId: query.technicianId } : {};
+  const where = { AND: [estateCondition, technicianCondition, stateFilter(query.state)] };
   return page(where, query);
 }
 

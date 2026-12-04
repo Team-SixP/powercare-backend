@@ -23,7 +23,7 @@ export const createAssignmentBody = z
     reassignReason: z.string().trim().max(500).optional(),
   })
   .strict()
-  .refine((b) => Boolean(b.incidentId) !== Boolean(b.reportId), {
+  .refine((body) => Boolean(body.incidentId) !== Boolean(body.reportId), {
     message: 'give either incidentId or reportId, not both',
     path: ['incidentId'],
   });

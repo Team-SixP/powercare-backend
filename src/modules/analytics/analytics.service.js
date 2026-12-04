@@ -9,9 +9,11 @@ const HOTSPOT_LIMIT = 5;
 // Nigeria is UTC+1 all year (no daylight saving), so days are counted in Lagos time.
 const TIME_ZONE = 'Africa/Lagos';
 const LAGOS_OFFSET_MS = 60 * 60 * 1000;
+const STATUS_ORDER = ['REPORTED', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED'];
 
 /** The Lagos calendar day of a moment, as YYYY-MM-DD. */
-export const lagosDate = (d) => new Date(d.getTime() + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
+export const lagosDate = (moment) =>
+  new Date(moment.getTime() + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
 
 /** Every Lagos day from `from` to `to`, inclusive. */
 export function daysBetween(from, to) {
@@ -91,11 +93,11 @@ export async function getSummary(user, { estateId, from, to }) {
   ]);
 
   const units = await prisma.unit.findMany({
-    where: { id: { in: unitCounts.map((u) => u.unitId) } },
+    where: { id: { in: unitCounts.map((group) => group.unitId) } },
     select: { id: true, label: true, building: { select: { name: true } } },
   });
-  const unitById = new Map(units.map((u) => [u.id, u]));
-  const countByDay = new Map(perDay.map((r) => [r.day, r.count]));
+  const unitById = new Map(units.map((unit) => [unit.id, unit]));
+  const countByDay = new Map(perDay.map((row) => [row.day, row.count]));
   const hours = resolution?.hours;
 
   return {
@@ -106,22 +108,23 @@ export async function getSummary(user, { estateId, from, to }) {
     // AVG comes back as a Postgres numeric (Prisma Decimal); Number() turns it into a plain number.
     averageResolutionHours: hours == null ? null : round1(Number(hours)),
     byCategory: categories
-      .map((c) => ({ category: c.category, count: c._count._all }))
+      .map((group) => ({ category: group.category, count: group._count._all }))
       .sort(byCountThen('category')),
     byStatus: statuses
-      .map((s) => ({ status: s.status, count: s._count._all }))
+      .map((group) => ({ status: group.status, count: group._count._all }))
       .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status)),
-    hotspots: unitCounts.map((u) => ({
-      unitId: u.unitId,
-      unitLabel: unitById.get(u.unitId)?.label ?? null,
-      buildingName: unitById.get(u.unitId)?.building.name ?? null,
-      reportCount: u._count._all,
-    })),
+    hotspots: unitCounts.map((group) => {
+      const unit = unitById.get(group.unitId);
+      return {
+        unitId: group.unitId,
+        unitLabel: unit?.label ?? null,
+        buildingName: unit?.building.name ?? null,
+        reportCount: group._count._all,
+      };
+    }),
     reportsPerDay: daysBetween(from, to).map((date) => ({
       date,
       count: countByDay.get(date) ?? 0,
     })),
   };
 }
-
-const STATUS_ORDER = ['REPORTED', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED'];

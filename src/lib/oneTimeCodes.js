@@ -22,7 +22,7 @@ export function hashCode(code) {
  * @param {string} codeHash stored value
  */
 export function codeMatches(code, codeHash) {
-  const a = Buffer.from(hashCode(code), 'hex');
-  const b = Buffer.from(codeHash, 'hex');
-  return a.length === b.length && timingSafeEqual(a, b);
+  const given = Buffer.from(hashCode(code), 'hex');
+  const stored = Buffer.from(codeHash, 'hex');
+  return given.length === stored.length && timingSafeEqual(given, stored);
 }
