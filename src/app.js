@@ -36,11 +36,43 @@ function logLevel(_req, res, err) {
   return 'info';
 }
 
-function corsOrigin(origin, callback) {
-  // No Origin header: curl, server-to-server or same-origin requests.
-  if (!origin || env.CORS_ORIGINS.includes(origin)) return callback(null, true);
+function corsOptions(req, callback) {
+  const origin = req.headers.origin;
+  // No Origin header: curl, server-to-server or same-origin GETs. Our own origin: the docs page,
+  // whose POSTs carry an Origin header too.
+  const ownOrigin = `${req.protocol}://${req.get('host')}`;
+  if (!origin || origin === ownOrigin || env.CORS_ORIGINS.includes(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
   return callback(new AppError(403, 'CORS_NOT_ALLOWED', `Origin ${origin} is not allowed`));
 }
+
+// Runs in the browser on the docs page (swagger-ui-express copies its source there, so it
+// can't use anything from this file). After a login on the page, its access token is used
+// for every other call.
+function useLoginToken(response) {
+  const authPaths = ['/auth/login', '/auth/refresh', '/auth/set-password', '/auth/reset-password'];
+  const token = response.ok && response.body?.data?.accessToken;
+  if (token && authPaths.some((path) => new URL(response.url).pathname.endsWith(path))) {
+    globalThis.ui.preauthorizeApiKey('bearerAuth', token);
+  }
+  return response;
+}
+
+const swaggerPageOptions = {
+  customSiteTitle: 'PowerCare NG API',
+  customCss: '.swagger-ui .topbar { display: none }',
+  swaggerOptions: {
+    docExpansion: 'none',
+    filter: true,
+    persistAuthorization: true,
+    displayRequestDuration: true,
+    tryItOutEnabled: true,
+    defaultModelsExpandDepth: 0,
+    withCredentials: true,
+    responseInterceptor: useLoginToken,
+  },
+};
 
 /** @returns {import('express').Express} */
 export function buildApp() {
@@ -57,17 +89,13 @@ export function buildApp() {
   );
   app.use(helmet());
   // credentials: the browser sends the refresh cookie cross-site (frontend and API on different hosts).
-  app.use(cors({ origin: corsOrigin, credentials: true }));
+  app.use(cors(corsOptions));
   app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
   app.use(cookieParser());
 
   // Raw spec for tools (mock servers, client generators).
   app.get('/api/docs.json', (_req, res) => res.json(openApiDoc));
-  app.use(
-    '/api/docs',
-    swaggerUi.serve,
-    swaggerUi.setup(openApiDoc, { customSiteTitle: 'PowerCare NG API' }),
-  );
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openApiDoc, swaggerPageOptions));
   app.use('/api/v1', apiLimiter, apiRouter);
 
   app.use(notFound);
