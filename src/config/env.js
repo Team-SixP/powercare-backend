@@ -38,7 +38,13 @@ const schema = z.object({
   DIRECT_URL: optional(postgresUrl), // Neon direct connection, used by prisma migrate; defaults to DATABASE_URL
 
   // Auth
-  JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
+  JWT_ACCESS_SECRET: z
+    .string()
+    .min(32, 'must be at least 32 characters')
+    .refine(
+      (secret) => !secret.startsWith('replace-with'),
+      'is still the .env.example placeholder; generate a real secret',
+    ),
   JWT_ACCESS_TTL: z
     .string()
     .regex(/^\d+[smhd]$/, 'must look like 15m, 1h or 7d')

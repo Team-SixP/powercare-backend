@@ -44,6 +44,14 @@ describe('env', () => {
     );
   });
 
+  it('refuses the placeholder JWT secret from .env.example', () => {
+    const res = loadEnvWith({
+      JWT_ACCESS_SECRET: 'replace-with-a-random-string-of-at-least-32-chars',
+    });
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/JWT_ACCESS_SECRET: is still the .env.example placeholder/);
+  });
+
   it('lists a missing provider setting together with every other problem', () => {
     const res = loadEnvWith({
       TRIAGE_PROVIDER: 'cloudflare',
