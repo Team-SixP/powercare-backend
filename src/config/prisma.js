@@ -1,6 +1,5 @@
-// The single PrismaClient instance for the whole app. Only services import this.
-// env.js is imported first and its DATABASE_URL passed explicitly: @prisma/client would otherwise
-// load .env by itself on import, so tests (which use .env.test) could reach the dev database.
+// Only services import this. DATABASE_URL is passed from env.js on purpose: @prisma/client would
+// otherwise load .env by itself, so tests (which use .env.test) could hit the dev database.
 import { env } from './env.js';
 import { PrismaClient } from '@prisma/client';
 import { logger } from './logger.js';

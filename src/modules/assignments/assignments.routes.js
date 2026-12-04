@@ -1,4 +1,3 @@
-// assignments routes: /api/v1/assignments (technician jobs).
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/requireRole.js';

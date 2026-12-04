@@ -16,7 +16,9 @@ export const FAULT_CATEGORIES = [
 ];
 
 /** Categories the grouping handler may combine into building / grid incidents. */
-export const OUTAGE_CATEGORIES = FAULT_CATEGORIES.filter((c) => c.isOutage).map((c) => c.value);
+export const OUTAGE_CATEGORIES = FAULT_CATEGORIES.filter((category) => category.isOutage).map(
+  (category) => category.value,
+);
 
 export const WORK_STATUSES = [
   { value: 'REPORTED', label: 'Reported' },
@@ -52,4 +54,4 @@ export const UPLOAD_LIMITS = Object.freeze({
   allowedTypes: ['image/jpeg', 'image/png', 'image/webp'],
 });
 
-export const values = (list) => list.map((item) => item.value);
+export const values = (list) => list.map((choice) => choice.value);

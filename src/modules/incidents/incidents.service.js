@@ -1,5 +1,3 @@
-// incidents service: grouping reports into incidents (report.created handler), and listing,
-// details, type override, status and severity for staff.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { runExclusive } from '../../lib/keyedQueue.js';
@@ -19,11 +17,10 @@ import {
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
-/** Serialises grouping per estate across processes (Postgres advisory lock, released on commit). */
+/** Serialises grouping per estate, across processes too. Advisory lock, released on commit. */
 const lockEstate = (tx, estateId) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`grouping:${estateId}`}::text))`;
 
-/** Recomputes the cached counts of an incident and returns them. */
 async function refreshCounts(tx, incidentId) {
   const groups = await tx.report.groupBy({
     by: ['unitId'],
@@ -32,11 +29,13 @@ async function refreshCounts(tx, incidentId) {
     _min: { createdAt: true },
     _max: { createdAt: true },
   });
-  const reportCount = groups.reduce((n, g) => n + g._count._all, 0);
-  const unitCount = groups.filter((g) => g.unitId !== null).length;
-  const hasCommonArea = groups.some((g) => g.unitId === null);
-  const firstReportedAt = new Date(Math.min(...groups.map((g) => g._min.createdAt.getTime())));
-  const lastReportedAt = new Date(Math.max(...groups.map((g) => g._max.createdAt.getTime())));
+  const reportCount = groups.reduce((total, group) => total + group._count._all, 0);
+  const unitCount = groups.filter((group) => group.unitId !== null).length;
+  const hasCommonArea = groups.some((group) => group.unitId === null);
+  const firstTimes = groups.map((group) => group._min.createdAt.getTime());
+  const lastTimes = groups.map((group) => group._max.createdAt.getTime());
+  const firstReportedAt = new Date(Math.min(...firstTimes));
+  const lastReportedAt = new Date(Math.max(...lastTimes));
   await tx.incident.update({
     where: { id: incidentId },
     data: { reportCount, affectedUnitCount: unitCount, firstReportedAt, lastReportedAt },
@@ -46,28 +45,24 @@ async function refreshCounts(tx, incidentId) {
 
 /** Links a report to an incident; the report takes the incident's status. */
 async function attachReport(tx, report, incident) {
-  await tx.report.update({
-    where: { id: report.id },
-    data: {
-      incidentId: incident.id,
-      ...(incident.status !== report.status && {
-        status: incident.status,
-        statusHistory: {
-          create: {
-            fromStatus: report.status,
-            toStatus: incident.status,
-            note: `Joined ${formatIncidentRef(incident.number)}`,
-          },
-        },
-      }),
-    },
-  });
+  const changes = { incidentId: incident.id };
+  if (incident.status !== report.status) {
+    changes.status = incident.status;
+    changes.statusHistory = {
+      create: {
+        fromStatus: report.status,
+        toStatus: incident.status,
+        note: `Joined ${formatIncidentRef(incident.number)}`,
+      },
+    };
+  }
+  await tx.report.update({ where: { id: report.id }, data: changes });
 }
 
 /**
- * Merges open, unassigned building outages into one GRID_OUTAGE incident when outages are
- * open in at least gridOutageMinBuildings buildings. Incidents a manager has classified or
- * assigned are left alone. Reports are moved, never deleted; the emptied incidents are removed.
+ * Merges open building outages into one GRID_OUTAGE once gridOutageMinBuildings is reached.
+ * Skips incidents a manager has classified or assigned. Reports are moved, never deleted;
+ * the emptied incidents are removed.
  * @returns {Promise<{ incident: object, mergedIncidentIds: string[] } | null>}
  */
 async function mergeIntoGridOutage(tx, report, settings, since) {
@@ -81,15 +76,9 @@ async function mergeIntoGridOutage(tx, report, settings, since) {
     },
     select: { id: true, buildingId: true },
   });
-  if (
-    !isGridOutage(
-      candidates.map((c) => c.buildingId),
-      settings.gridOutageMinBuildings,
-    )
-  ) {
-    return null;
-  }
-  const ids = candidates.map((c) => c.id);
+  const buildingIds = candidates.map((candidate) => candidate.buildingId);
+  if (!isGridOutage(buildingIds, settings.gridOutageMinBuildings)) return null;
+  const ids = candidates.map((candidate) => candidate.id);
   const grid = await tx.incident.create({
     data: {
       estateId: report.estateId,
@@ -103,7 +92,7 @@ async function mergeIntoGridOutage(tx, report, settings, since) {
         create: {
           fromStatus: null,
           toStatus: 'REPORTED',
-          note: `Outages in ${new Set(candidates.map((c) => c.buildingId)).size} buildings`,
+          note: `Outages in ${new Set(buildingIds).size} buildings`,
         },
       },
     },
@@ -115,9 +104,9 @@ async function mergeIntoGridOutage(tx, report, settings, since) {
 }
 
 /**
- * report.created handler: attaches an outage report to an open incident in the same building
- * (or the estate's open grid outage) whose last report is within groupingWindowMinutes, or
- * creates a new incident. Suggests the incident type unless a manager has set it.
+ * report.created handler. Joins an open incident in the same building (or the estate's open
+ * grid outage) last reported within groupingWindowMinutes, else opens a new one. Never changes
+ * a type the manager has set.
  * @param {string} reportId
  * @returns {Promise<null | { incidentId: string, estateId: string, created: boolean,
  *   typeChange: { from: string, to: string } | null, mergedIncidentIds: string[] }>}
@@ -140,7 +129,7 @@ export async function groupReport(reportId) {
       await lockEstate(tx, report.estateId);
       const since = new Date(report.createdAt.getTime() - settings.groupingWindowMinutes * 60_000);
 
-      const open = await tx.incident.findMany({
+      const openIncidents = await tx.incident.findMany({
         where: {
           estateId: report.estateId,
           status: { not: 'RESOLVED' },
@@ -149,7 +138,8 @@ export async function groupReport(reportId) {
         },
         orderBy: { lastReportedAt: 'desc' },
       });
-      let incident = open.find((i) => i.type === 'GRID_OUTAGE') ?? open[0];
+      let incident =
+        openIncidents.find((candidate) => candidate.type === 'GRID_OUTAGE') ?? openIncidents[0];
       const created = !incident;
       if (created) {
         const type = suggestBuildingIncidentType({ unitCount: 1, hasCommonArea: !report.unitId });
@@ -221,53 +211,51 @@ const summaryInclude = {
   _count: { select: { reports: { where: { isPotentiallyDangerous: true } } } },
 };
 
-/** The IncidentSummary shape of the API. */
-export function toIncidentSummary(i) {
+/** Matches IncidentSummary in openapi.yaml. */
+export function toIncidentSummary(incident) {
   return {
-    id: i.id,
-    reference: formatIncidentRef(i.number),
-    title: i.title,
-    type: i.type,
-    typeSource: i.typeSource,
-    status: i.status,
-    severity: i.severity,
-    estateId: i.estateId,
-    building: i.building,
-    reportCount: i.reportCount,
-    affectedUnitCount: i.affectedUnitCount,
-    hasDangerousReports: i._count.reports > 0,
-    firstReportedAt: i.firstReportedAt,
-    lastReportedAt: i.lastReportedAt,
-    resolvedAt: i.resolvedAt,
+    id: incident.id,
+    reference: formatIncidentRef(incident.number),
+    title: incident.title,
+    type: incident.type,
+    typeSource: incident.typeSource,
+    status: incident.status,
+    severity: incident.severity,
+    estateId: incident.estateId,
+    building: incident.building,
+    reportCount: incident.reportCount,
+    affectedUnitCount: incident.affectedUnitCount,
+    hasDangerousReports: incident._count.reports > 0,
+    firstReportedAt: incident.firstReportedAt,
+    lastReportedAt: incident.lastReportedAt,
+    resolvedAt: incident.resolvedAt,
   };
 }
 
 /**
- * An incident as IncidentSummary, for live updates. No access check: callers filter by estate.
+ * For live updates. No access check: callers filter by estate.
  * @param {string} incidentId
  */
 export async function getIncidentSummary(incidentId) {
-  const i = await prisma.incident.findUnique({
+  const incident = await prisma.incident.findUnique({
     where: { id: incidentId },
     include: summaryInclude,
   });
-  return i && toIncidentSummary(i);
+  return incident && toIncidentSummary(incident);
 }
 
 /**
- * Incidents the user may see, most recently active first.
+ * Most recently active first.
  * @param {{ id: string, role: string }} user
  * @param {{ estateId?: string, buildingId?: string, status?: string[], type?: string,
  *   page: number, pageSize: number }} query
  * @throws {AppError} 403 FORBIDDEN for an estate the user is not linked to
  */
 export async function listIncidents(user, query) {
-  const where = {
-    ...(await estateFilter(user, query.estateId)),
-    ...(query.buildingId && { buildingId: query.buildingId }),
-    ...(query.status && { status: { in: query.status } }),
-    ...(query.type && { type: query.type }),
-  };
+  const where = { ...(await estateFilter(user, query.estateId)) };
+  if (query.buildingId) where.buildingId = query.buildingId;
+  if (query.status) where.status = { in: query.status };
+  if (query.type) where.type = query.type;
   const [rows, total] = await prisma.$transaction([
     prisma.incident.findMany({
       where,
@@ -280,7 +268,6 @@ export async function listIncidents(user, query) {
   return { data: rows.map(toIncidentSummary), meta: toPageMeta(query, total) };
 }
 
-/** Loads an incident the user may see. */
 async function findVisible(user, incidentId) {
   const incident = await prisma.incident.findUnique({ where: { id: incidentId } });
   if (!incident || !(await canSeeEstate(user, incident.estateId))) throw notFound();
@@ -288,14 +275,13 @@ async function findVisible(user, incidentId) {
 }
 
 /**
- * Full incident: linked reports, affected buildings and flats, jobs and history.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @throws {AppError} 404 NOT_FOUND (also when the incident is in another estate)
  */
 export async function getIncident(user, incidentId) {
   await findVisible(user, incidentId);
-  const i = await prisma.incident.findUnique({
+  const incident = await prisma.incident.findUnique({
     where: { id: incidentId },
     include: {
       ...summaryInclude,
@@ -307,28 +293,32 @@ export async function getIncident(user, incidentId) {
   });
   const buildings = new Map();
   const units = new Map();
-  for (const r of i.reports) {
-    buildings.set(r.buildingId, { id: r.buildingId, name: r.building.name });
-    if (r.unitId) {
-      units.set(r.unitId, { id: r.unitId, label: r.unit.label, buildingName: r.building.name });
+  for (const report of incident.reports) {
+    buildings.set(report.buildingId, { id: report.buildingId, name: report.building.name });
+    if (report.unitId) {
+      units.set(report.unitId, {
+        id: report.unitId,
+        label: report.unit.label,
+        buildingName: report.building.name,
+      });
     }
   }
   return {
-    ...toIncidentSummary(i),
+    ...toIncidentSummary(incident),
     affectedBuildings: [...buildings.values()],
     affectedUnits: [...units.values()],
-    reports: i.reports.map(toReportSummary),
-    severityNote: i.severityNote,
-    classifiedBy: i.classifiedBy,
-    classifiedAt: i.classifiedAt,
-    statusHistory: i.statusHistory.map((h) => ({
-      fromStatus: h.fromStatus,
-      toStatus: h.toStatus,
-      changedBy: h.changedBy,
-      note: h.note,
-      createdAt: h.createdAt,
+    reports: incident.reports.map(toReportSummary),
+    severityNote: incident.severityNote,
+    classifiedBy: incident.classifiedBy,
+    classifiedAt: incident.classifiedAt,
+    statusHistory: incident.statusHistory.map((entry) => ({
+      fromStatus: entry.fromStatus,
+      toStatus: entry.toStatus,
+      changedBy: entry.changedBy,
+      note: entry.note,
+      createdAt: entry.createdAt,
     })),
-    assignments: i.assignments.map(toAssignmentResponse),
+    assignments: incident.assignments.map(toAssignmentResponse),
   };
 }
 
@@ -342,15 +332,14 @@ const announce = (incident) =>
   });
 
 /**
- * A manager corrects the incident type. typeSource becomes MANAGER, so grouping never changes
- * it again. The title follows the new type.
+ * Sets typeSource = MANAGER so grouping never changes the type again.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ type: string }} body
  */
 export async function overrideType(user, incidentId, { type }) {
   const incident = await findVisible(user, incidentId);
-  const sample = await prisma.report.findFirst({
+  const firstReport = await prisma.report.findFirst({
     where: { incidentId },
     orderBy: { createdAt: 'asc' },
     select: { category: true, unit: { select: { label: true } } },
@@ -360,9 +349,9 @@ export async function overrideType(user, incidentId, { type }) {
     select: { estate: { select: { name: true } }, building: { select: { name: true } } },
   });
   const title = incidentTitle(type, {
-    category: sample?.category,
+    category: firstReport?.category,
     buildingName: place.building?.name,
-    unitLabel: incident.affectedUnitCount === 1 ? sample?.unit?.label : null,
+    unitLabel: incident.affectedUnitCount === 1 ? firstReport?.unit?.label : null,
     estateName: place.estate.name,
   });
   await prisma.incident.update({
@@ -380,8 +369,8 @@ export async function overrideType(user, incidentId, { type }) {
 }
 
 /**
- * Moves an incident one step (compare-and-set, so two people can't both move it) and its reports
- * with it, writing history for each. RESOLVED sets resolvedAt. Run inside a transaction.
+ * Compare-and-set so two people can't both move it. Reports follow, each with history.
+ * Run inside a transaction.
  * @param {import('@prisma/client').Prisma.TransactionClient} tx
  * @param {{ id: string, number: number, status: string }} incident as read before the move
  * @param {string} status
@@ -417,13 +406,13 @@ export async function moveIncidentStatus(tx, incident, status, { userId, note })
   });
   if (reports.length === 0) return;
   await tx.report.updateMany({
-    where: { id: { in: reports.map((r) => r.id) } },
+    where: { id: { in: reports.map((report) => report.id) } },
     data: { status, resolvedAt },
   });
   await tx.statusHistory.createMany({
-    data: reports.map((r) => ({
-      reportId: r.id,
-      fromStatus: r.status,
+    data: reports.map((report) => ({
+      reportId: report.id,
+      fromStatus: report.status,
       toStatus: status,
       changedById: userId,
       note: `Via ${formatIncidentRef(incident.number)}`,
@@ -432,8 +421,7 @@ export async function moveIncidentStatus(tx, incident, status, { userId, note })
 }
 
 /**
- * Moves an incident one step along REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED. Its reports
- * follow, each with a history entry; RESOLVED also sets resolvedAt on all of them.
+ * Linked reports move with the incident.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ status: string, note?: string }} body
@@ -450,8 +438,7 @@ export async function updateStatus(user, incidentId, { status, note }) {
 }
 
 /**
- * A manager or technician confirms the incident's severity. This is the human decision; the
- * AI's suggestion on each report is left as it is.
+ * Human decision only: the AI suggestion on each report is left as is.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ severity: string, note?: string }} body

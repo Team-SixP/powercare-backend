@@ -1,6 +1,6 @@
 // Seed: recreates the demo estate and staff. Safe to run again (upserts).
 //   npm run db:seed
-// The script that fires 12 Block B outage reports is added with the reports module.
+// Then `npm run demo:outage` fires 12 Block B outage reports (scripts/demo-outage.js).
 import bcrypt from 'bcryptjs';
 import { env } from '../src/config/env.js';
 import { prisma } from '../src/config/prisma.js';
@@ -37,12 +37,12 @@ async function main() {
     create: { estateId: estate.id },
   });
 
-  let units = 0;
-  for (const name of BUILDINGS) {
+  let unitCount = 0;
+  for (const buildingName of BUILDINGS) {
     const building = await prisma.building.upsert({
-      where: { estateId_name: { estateId: estate.id, name } },
+      where: { estateId_name: { estateId: estate.id, name: buildingName } },
       update: {},
-      create: { estateId: estate.id, name, qrToken: generateQrToken() },
+      create: { estateId: estate.id, name: buildingName, qrToken: generateQrToken() },
     });
     for (let floor = 1; floor <= FLOORS; floor++) {
       for (const letter of FLATS_PER_FLOOR) {
@@ -52,7 +52,7 @@ async function main() {
           update: {},
           create: { buildingId: building.id, label, qrToken: generateQrToken() },
         });
-        units++;
+        unitCount++;
       }
     }
   }
@@ -81,8 +81,8 @@ async function main() {
 
   // eslint-disable-next-line no-console -- CLI output
   console.log(
-    `Seeded ${ESTATE.name}: ${BUILDINGS.length} buildings, ${units} units, ${STAFF.length} staff ` +
-      `(${STAFF.map((s) => s.email).join(', ')}). Password: the SEED_PASSWORD value.`,
+    `Seeded ${ESTATE.name}: ${BUILDINGS.length} buildings, ${unitCount} units, ${STAFF.length} staff ` +
+      `(${STAFF.map((member) => member.email).join(', ')}). Password: the SEED_PASSWORD value.`,
   );
 }
 

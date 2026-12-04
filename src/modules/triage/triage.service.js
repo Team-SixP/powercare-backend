@@ -1,6 +1,4 @@
-// triage service: the instant keyword danger check (inside the request) and the AI triage
-// (report.created handler, after the response). The AI only suggests: its output goes to
-// TriageResult and never into Report.confirmedSeverity.
+// The AI only suggests: its output goes to TriageResult, never Report.confirmedSeverity.
 import { prisma } from '../../config/prisma.js';
 import { logger } from '../../config/logger.js';
 import { requestTriage } from '../../lib/triageClient.js';
@@ -8,8 +6,8 @@ import { requestTriage } from '../../lib/triageClient.js';
 export { checkDanger } from './keywordRules.js';
 
 /**
- * report.created handler: asks the AI service for a suggestion and stores it. On failure the
- * TriageResult is marked FAILED with the reason; the report itself is unaffected.
+ * report.created handler, runs after the response. On failure the TriageResult is marked FAILED;
+ * the report itself is never affected.
  * @param {string} reportId
  * @param {{ request?: typeof requestTriage }} [deps] for tests
  * @returns {Promise<null | { reportId: string, estateId: string, status: 'COMPLETED'|'FAILED',
@@ -28,43 +26,43 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
     },
   });
   if (!report) return null;
-  const base = {
+  const summary = {
     reportId,
     estateId: report.estateId,
     keywordFlagged: report.isPotentiallyDangerous,
   };
 
   try {
-    const { result, attempts } = await request({
+    const { result: suggestion, attempts } = await request({
       reportId,
       description: report.description,
       category: report.category,
     });
-    const data = {
+    const triageFields = {
       status: 'COMPLETED',
-      suggestedCategory: result.suggestedCategory,
-      suggestedSeverity: result.urgency,
-      dangerFlags: result.dangerFlags,
-      confidence: result.confidence,
-      modelVersion: result.modelVersion,
+      suggestedCategory: suggestion.suggestedCategory,
+      suggestedSeverity: suggestion.urgency,
+      dangerFlags: suggestion.dangerFlags,
+      confidence: suggestion.confidence,
+      modelVersion: suggestion.modelVersion,
       attempts,
       lastError: null,
       completedAt: new Date(),
     };
     await prisma.triageResult.upsert({
       where: { reportId },
-      create: { reportId, ...data },
-      update: data,
+      create: { reportId, ...triageFields },
+      update: triageFields,
     });
     return {
-      ...base,
+      ...summary,
       status: 'COMPLETED',
-      suggestedSeverity: result.urgency,
-      dangerFlags: result.dangerFlags,
-      confidence: result.confidence,
+      suggestedSeverity: suggestion.urgency,
+      dangerFlags: suggestion.dangerFlags,
+      confidence: suggestion.confidence,
     };
   } catch (err) {
-    const data = {
+    const triageFields = {
       status: 'FAILED',
       attempts: err.attempts ?? 1,
       lastError: String(err.message ?? 'Unknown error').slice(0, 300),
@@ -72,12 +70,15 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
     };
     await prisma.triageResult.upsert({
       where: { reportId },
-      create: { reportId, ...data },
-      update: data,
+      create: { reportId, ...triageFields },
+      update: triageFields,
     });
-    logger.warn({ reportId, attempts: data.attempts, reason: data.lastError }, 'AI triage failed');
+    logger.warn(
+      { reportId, attempts: triageFields.attempts, reason: triageFields.lastError },
+      'AI triage failed',
+    );
     return {
-      ...base,
+      ...summary,
       status: 'FAILED',
       suggestedSeverity: null,
       dangerFlags: [],

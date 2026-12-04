@@ -1,4 +1,3 @@
-// assignments controller: thin handlers for technician jobs.
 import * as jobs from './assignments.service.js';
 
 const id = (req) => req.validated.params.assignmentId;

@@ -1,4 +1,4 @@
-// incidents routes: /api/v1/incidents (staff; estate access is checked in the service).
+// Estate access is checked in the service, not here.
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/requireRole.js';

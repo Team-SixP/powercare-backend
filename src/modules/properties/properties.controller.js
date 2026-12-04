@@ -1,4 +1,3 @@
-// properties controller: thin handlers for estates, staff links, buildings, flats and QR codes.
 import * as properties from './properties.service.js';
 
 const params = (req) => req.validated.params;

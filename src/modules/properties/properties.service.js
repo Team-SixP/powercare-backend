@@ -1,4 +1,3 @@
-// properties service: estates, buildings, units and their detection settings.
 import QRCode from 'qrcode';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
@@ -13,8 +12,7 @@ import { toUserResponse, userWithEstates } from '../users/users.service.js';
 const forbidden = () => new AppError(403, 'FORBIDDEN', 'You do not have access to this estate');
 
 /**
- * Estates a staff member may see: null means all (admins), otherwise the estates they are
- * linked to through EstateStaff.
+ * null means all estates (admins).
  * @param {{ id: string, role: string }} user
  * @returns {Promise<string[] | null>}
  */
@@ -24,11 +22,11 @@ export async function getVisibleEstateIds(user) {
     where: { userId: user.id },
     select: { estateId: true },
   });
-  return links.map((l) => l.estateId);
+  return links.map((link) => link.estateId);
 }
 
 /**
- * Prisma filter on estateId for what the user may see, optionally narrowed to one estate.
+ * Prisma where-clause on estateId, optionally narrowed to one estate.
  * @param {{ id: string, role: string }} user
  * @param {string} [estateId] from the query string
  * @returns {Promise<{ estateId?: string | { in: string[] } }>}
@@ -44,7 +42,6 @@ export async function estateFilter(user, estateId) {
 }
 
 /**
- * True when the user may see items of this estate.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  */
@@ -54,8 +51,7 @@ export async function canSeeEstate(user, estateId) {
 }
 
 /**
- * Detection settings for an estate. A missing row is created with the defaults from the
- * schema, so the values always come from EstateSettings and are never hard-coded here.
+ * Creates the row with schema defaults if it's missing, so nothing is hard-coded here.
  * @param {string} estateId
  * @returns {Promise<{ groupingWindowMinutes: number, recurrenceThreshold: number,
  *   recurrenceWindowDays: number, gridOutageMinBuildings: number }>}
@@ -69,8 +65,7 @@ export function getEstateSettings(estateId) {
 }
 
 /**
- * Active technicians linked to an estate, with their open (not yet done) jobs, for the
- * "Assign technician" picker. Fewest open jobs first.
+ * For the "Assign technician" picker: active technicians with their open jobs, fewest first.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @throws {AppError} 404 NOT_FOUND for an estate the user can't see
@@ -92,11 +87,11 @@ export async function listEstateTechnicians(user, estateId) {
     },
   });
   return technicians
-    .map((t) => ({
-      id: t.id,
-      fullName: t.fullName,
-      phone: t.phone,
-      openJobs: t._count.assignmentsTaken,
+    .map((technician) => ({
+      id: technician.id,
+      fullName: technician.fullName,
+      phone: technician.phone,
+      openJobs: technician._count.assignmentsTaken,
     }))
     .sort((a, b) => a.openJobs - b.openJobs || a.fullName.localeCompare(b.fullName));
 }
@@ -109,20 +104,20 @@ const isUniqueClash = (err) => err?.code === 'P2002';
 
 const estateInclude = { buildings: { select: { _count: { select: { units: true } } } } };
 
-function toEstate(e) {
+function toEstate(estate) {
   return {
-    id: e.id,
-    name: e.name,
-    address: e.address,
-    city: e.city,
-    state: e.state,
-    buildingCount: e.buildings.length,
-    unitCount: e.buildings.reduce((sum, b) => sum + b._count.units, 0),
-    createdAt: e.createdAt,
+    id: estate.id,
+    name: estate.name,
+    address: estate.address,
+    city: estate.city,
+    state: estate.state,
+    buildingCount: estate.buildings.length,
+    unitCount: estate.buildings.reduce((sum, building) => sum + building._count.units, 0),
+    createdAt: estate.createdAt,
   };
 }
 
-/** Loads an estate the user may see, or 404 (also for estates of others). */
+// 404 (not 403) for estates the user isn't linked to.
 async function findVisibleEstate(user, estateId) {
   const estate = await prisma.estate.findUnique({
     where: { id: estateId },
@@ -133,7 +128,6 @@ async function findVisibleEstate(user, estateId) {
 }
 
 /**
- * Estates the user may see, by name. Admins see all.
  * @param {{ id: string, role: string }} user
  * @param {{ page: number, pageSize: number }} query
  */
@@ -161,7 +155,6 @@ export async function getEstate(user, estateId) {
 }
 
 /**
- * Creates an estate with default detection settings (admin).
  * @param {{ name: string, address: string, city: string, state: string }} input
  */
 export async function createEstate(input) {
@@ -178,13 +171,12 @@ export async function createEstate(input) {
  */
 export async function updateEstate(estateId, changes) {
   try {
-    return toEstate(
-      await prisma.estate.update({
-        where: { id: estateId },
-        data: changes,
-        include: estateInclude,
-      }),
-    );
+    const estate = await prisma.estate.update({
+      where: { id: estateId },
+      data: changes,
+      include: estateInclude,
+    });
+    return toEstate(estate);
   } catch (err) {
     if (err.code === 'P2025') throw notFound('Estate');
     throw err;
@@ -204,7 +196,6 @@ const settingsFields = ({
 });
 
 /**
- * Detection settings as the API shows them.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  */
@@ -214,7 +205,7 @@ export async function getSettings(user, estateId) {
 }
 
 /**
- * Changes detection settings; applies to reports received from now on.
+ * Applies to reports received from now on.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @param {object} changes only the fields to change
@@ -232,7 +223,6 @@ export async function updateSettings(user, estateId, changes) {
 // ───────────────────────────── Estate staff ─────────────────────────────
 
 /**
- * Managers and technicians linked to the estate, by name.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @param {{ role?: 'MANAGER'|'TECHNICIAN' }} query
@@ -248,7 +238,7 @@ export async function listEstateStaff(user, estateId, { role }) {
 }
 
 /**
- * Links a manager or technician to an estate (admin). Linking twice is fine.
+ * Linking twice is fine.
  * @param {string} estateId
  * @param {string} userId
  * @throws {AppError} 404 NOT_FOUND, 400 INVALID_STAFF_ROLE for admins
@@ -275,7 +265,7 @@ export async function addEstateStaff(estateId, userId) {
 }
 
 /**
- * Unlinks a staff member (admin). Their existing jobs stay as they are so a manager can reassign them.
+ * Their existing jobs stay so a manager can reassign them.
  * @param {string} estateId
  * @param {string} userId
  */
@@ -285,22 +275,22 @@ export async function removeEstateStaff(estateId, userId) {
 
 // ───────────────────────────── Buildings and flats ─────────────────────────────
 
-/** The link inside a QR code, or null until the frontend address (APP_URL) is set. */
+/** null until APP_URL (the frontend) is set. */
 export const reportUrlFor = (qrToken, appUrl = env.APP_URL) =>
   appUrl ? `${appUrl}/report/${qrToken}` : null;
 
 // "Flat 2" before "Flat 10", "Block A" before "Block B".
 const naturally = (a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' });
 
-function toBuilding(b) {
+function toBuilding(building) {
   return {
-    id: b.id,
-    estateId: b.estateId,
-    name: b.name,
-    unitCount: b._count.units,
-    qrToken: b.qrToken,
-    reportUrl: reportUrlFor(b.qrToken),
-    createdAt: b.createdAt,
+    id: building.id,
+    estateId: building.estateId,
+    name: building.name,
+    unitCount: building._count.units,
+    qrToken: building.qrToken,
+    reportUrl: reportUrlFor(building.qrToken),
+    createdAt: building.createdAt,
   };
 }
 
@@ -310,15 +300,15 @@ function toBuilding(b) {
  */
 export async function listBuildings(user, estateId) {
   await findVisibleEstate(user, estateId);
-  const rows = await prisma.building.findMany({
+  const buildings = await prisma.building.findMany({
     where: { estateId },
     include: { _count: { select: { units: true } } },
   });
-  return rows.map(toBuilding).sort((a, b) => naturally(a.name, b.name));
+  return buildings.map(toBuilding).sort((a, b) => naturally(a.name, b.name));
 }
 
 /**
- * Adds a building with a fresh QR token for common-area reports (manager, admin).
+ * The building's QR code is for common-area reports.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  * @param {{ name: string }} input
@@ -327,11 +317,11 @@ export async function listBuildings(user, estateId) {
 export async function createBuilding(user, estateId, { name }) {
   await findVisibleEstate(user, estateId);
   try {
-    const b = await prisma.building.create({
+    const building = await prisma.building.create({
       data: { estateId, name, qrToken: generateQrToken() },
       include: { _count: { select: { units: true } } },
     });
-    return toBuilding(b);
+    return toBuilding(building);
   } catch (err) {
     if (isUniqueClash(err))
       throw alreadyExists(`This estate already has a building called "${name}"`);
@@ -357,16 +347,16 @@ async function findVisibleUnit(user, unitId) {
   return unit;
 }
 
-function toUnit(u) {
+function toUnit(unit) {
   return {
-    id: u.id,
-    buildingId: u.buildingId,
-    label: u.label,
-    qrToken: u.qrToken,
-    reportUrl: reportUrlFor(u.qrToken),
-    openReportCount: u._count.reports,
-    hasOpenRecurrenceAlert: u._count.recurrenceAlerts > 0,
-    createdAt: u.createdAt,
+    id: unit.id,
+    buildingId: unit.buildingId,
+    label: unit.label,
+    qrToken: unit.qrToken,
+    reportUrl: reportUrlFor(unit.qrToken),
+    openReportCount: unit._count.reports,
+    hasOpenRecurrenceAlert: unit._count.recurrenceAlerts > 0,
+    createdAt: unit.createdAt,
   };
 }
 
@@ -380,18 +370,17 @@ const unitCounts = {
 };
 
 /**
- * Flats in a building with their open reports and whether a recurrence alert is active.
+ * Includes each flat's open reports and whether it has an active recurrence alert.
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  */
 export async function listUnits(user, buildingId) {
   await findVisibleBuilding(user, buildingId);
-  const rows = await prisma.unit.findMany({ where: { buildingId }, include: unitCounts });
-  return rows.map(toUnit).sort((a, b) => naturally(a.label, b.label));
+  const units = await prisma.unit.findMany({ where: { buildingId }, include: unitCounts });
+  return units.map(toUnit).sort((a, b) => naturally(a.label, b.label));
 }
 
 /**
- * Adds a flat with a fresh QR token (manager, admin).
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  * @param {{ label: string }} input
@@ -400,11 +389,11 @@ export async function listUnits(user, buildingId) {
 export async function createUnit(user, buildingId, { label }) {
   const building = await findVisibleBuilding(user, buildingId);
   try {
-    const u = await prisma.unit.create({
+    const unit = await prisma.unit.create({
       data: { buildingId, label, qrToken: generateQrToken() },
       include: unitCounts,
     });
-    return toUnit(u);
+    return toUnit(unit);
   } catch (err) {
     if (isUniqueClash(err)) throw alreadyExists(`${building.name} already has a flat "${label}"`);
     throw err;
@@ -442,32 +431,30 @@ async function renderQr(qrToken, format, name) {
 }
 
 /**
- * Printable QR code for a building's common areas.
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  * @param {'png'|'svg'} format
  */
 export async function getBuildingQr(user, buildingId, format) {
-  const b = await findVisibleBuilding(user, buildingId);
-  return renderQr(b.qrToken, format, `${b.estate.name} ${b.name} common area`);
+  const building = await findVisibleBuilding(user, buildingId);
+  return renderQr(building.qrToken, format, `${building.estate.name} ${building.name} common area`);
 }
 
 /**
- * Printable QR code for a flat.
  * @param {{ id: string, role: string }} user
  * @param {string} unitId
  * @param {'png'|'svg'} format
  */
 export async function getUnitQr(user, unitId, format) {
-  const u = await findVisibleUnit(user, unitId);
-  return renderQr(u.qrToken, format, `${u.building.estate.name} ${u.building.name} ${u.label}`);
+  const unit = await findVisibleUnit(user, unitId);
+  const name = `${unit.building.estate.name} ${unit.building.name} ${unit.label}`;
+  return renderQr(unit.qrToken, format, name);
 }
 
 // ───────────────────────────── Flat history ─────────────────────────────
 
 /**
- * Everything that happened to a flat, newest first: its reports, the jobs that covered it
- * (directly or through an incident) and its recurrence alerts.
+ * Reports, jobs (direct or through an incident) and recurrence alerts, newest first.
  * @param {{ id: string, role: string }} user
  * @param {string} unitId
  */

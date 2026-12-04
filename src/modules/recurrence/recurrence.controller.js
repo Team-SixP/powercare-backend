@@ -1,4 +1,3 @@
-// recurrence controller: thin handlers for recurrence alerts.
 import * as recurrence from './recurrence.service.js';
 
 export async function listRecurrenceAlerts(req, res) {

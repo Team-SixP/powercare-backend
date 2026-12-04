@@ -10,7 +10,7 @@ dotenv.config({ path: fileURLToPath(new URL(`../../${envFile}`, import.meta.url)
 const required = z.string().trim().min(1, 'must not be empty');
 // Optional variables: an empty value (KEY=) counts as unset.
 const optional = (schema) =>
-  z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+  z.preprocess((raw) => (raw === '' ? undefined : raw), schema.optional());
 const postgresUrl = required.regex(
   /^postgres(ql)?:\/\//,
   'must be a postgresql:// connection string',
@@ -23,8 +23,8 @@ const schema = z.object({
   PORT: positiveInt(4000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   CORS_ORIGINS: required
-    .transform((value) =>
-      value
+    .transform((list) =>
+      list
         .split(',')
         .map((origin) => origin.trim())
         .filter(Boolean),
@@ -83,8 +83,8 @@ const schema = z.object({
 
   // Frontend address, used for the buttons in activation / reset emails. Optional: without it
   // the emails still go out, just without a button.
-  APP_URL: optional(z.url('must be a full URL, e.g. https://powercare.vercel.app')).transform((v) =>
-    v?.replace(/\/+$/, ''),
+  APP_URL: optional(z.url('must be a full URL, e.g. https://powercare.vercel.app')).transform(
+    (url) => url?.replace(/\/+$/, ''),
   ),
 
   // Email: Brevo HTTP API (Render's free plan blocks outbound SMTP ports)
@@ -105,28 +105,30 @@ const DEFAULT_CLOUDFLARE_AI_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 function triageSettingProblems(vars) {
   const isSet = (name) => typeof vars[name] === 'string' && vars[name].trim() !== '';
   const provider = isSet('TRIAGE_PROVIDER') ? vars.TRIAGE_PROVIDER.trim() : 'http';
-  const needs = {
+  const neededByProvider = {
     cloudflare: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_TOKEN'],
     http: ['TRIAGE_URL', 'TRIAGE_API_KEY'],
-  }[provider];
+  };
   // An unknown provider is reported by the schema.
-  return (needs ?? [])
+  const needed = neededByProvider[provider] ?? [];
+  return needed
     .filter((name) => !isSet(name))
     .map((name) => `  - ${name}: is required when TRIAGE_PROVIDER=${provider}`);
 }
 
 const parsed = schema.safeParse(process.env);
-const problems = [
-  ...(parsed.success
-    ? []
-    : parsed.error.issues.map((issue) => {
-        const name = issue.path.join('.');
-        return process.env[issue.path[0]] === undefined
-          ? `  - ${name}: missing`
-          : `  - ${name}: ${issue.message}`;
-      })),
-  ...triageSettingProblems(process.env),
-];
+const problems = [];
+if (!parsed.success) {
+  for (const issue of parsed.error.issues) {
+    const name = issue.path.join('.');
+    if (process.env[issue.path[0]] === undefined) {
+      problems.push(`  - ${name}: missing`);
+    } else {
+      problems.push(`  - ${name}: ${issue.message}`);
+    }
+  }
+}
+problems.push(...triageSettingProblems(process.env));
 
 if (problems.length > 0) {
   // The logger depends on env, so report with console.error. Values are never printed.
@@ -137,7 +139,7 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-const data = {
+const resolved = {
   ...parsed.data,
   DIRECT_URL: parsed.data.DIRECT_URL ?? parsed.data.DATABASE_URL,
   TRIAGE_TIMEOUT_MS:
@@ -146,7 +148,7 @@ const data = {
   CLOUDFLARE_AI_MODEL: parsed.data.CLOUDFLARE_AI_MODEL ?? DEFAULT_CLOUDFLARE_AI_MODEL,
 };
 // schema.prisma reads DIRECT_URL straight from process.env, so make the default visible there too.
-process.env.DIRECT_URL ??= data.DIRECT_URL;
+process.env.DIRECT_URL ??= resolved.DIRECT_URL;
 
 /** Validated, typed environment. Import this instead of reading process.env. */
-export const env = Object.freeze(data);
+export const env = Object.freeze(resolved);

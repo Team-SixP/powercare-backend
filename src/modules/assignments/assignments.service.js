@@ -1,6 +1,5 @@
-// assignments service: technician jobs. A manager assigns a technician to an incident or a single
-// report; the technician starts and marks it done; a manager confirms (target RESOLVED) or sends
-// it back. Reassigning closes the previous job.
+// Flow: manager assigns -> technician starts -> technician marks done -> manager confirms
+// (target RESOLVED) or sends it back. Reassigning closes the previous job.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
@@ -36,7 +35,6 @@ async function findVisibleJob(user, assignmentId) {
   return job;
 }
 
-/** Tells the rest of the app (notifications, live updates, status board) about a change. */
 function announce(job, action) {
   const estateId = jobEstateId(job);
   eventBus.emit(action === 'created' ? EVENTS.ASSIGNMENT_CREATED : EVENTS.ASSIGNMENT_UPDATED, {
@@ -67,10 +65,7 @@ async function moveTarget(tx, job, from, to, by) {
   }
 }
 
-/**
- * Compare-and-set on the job: only succeeds if it is still in the expected state.
- * @returns {Promise<void>}
- */
+/** Compare-and-set: only succeeds if the job is still in the expected state. */
 async function updateJobIf(tx, id, where, data, message) {
   const { count } = await tx.assignment.updateMany({
     where: { id, isActive: true, ...where },
@@ -82,7 +77,7 @@ async function updateJobIf(tx, id, where, data, message) {
 const respond = async (id) => toAssignmentResponse(await loadJob(id));
 
 /**
- * A job as Assignment, for live updates. No access check: callers filter by user and estate.
+ * For live updates. No access check: callers filter by user and estate.
  * @param {string} assignmentId
  */
 export async function getAssignmentForEvent(assignmentId) {
@@ -91,9 +86,7 @@ export async function getAssignmentForEvent(assignmentId) {
 }
 
 /**
- * Assigns a technician to an incident or a single report (exactly one). The target moves to
- * ASSIGNED; an existing active job is closed (reassignment, with an optional reason) and its
- * technician is told.
+ * Exactly one of incidentId / reportId. An existing active job is closed and its technician told.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {{ incidentId?: string, reportId?: string, technicianId: string, note?: string,
  *   reassignReason?: string }} body
@@ -105,12 +98,15 @@ export async function createAssignment(
   { incidentId, reportId, technicianId, note, reassignReason },
 ) {
   const kind = incidentId ? 'Incident' : 'Report';
-  const target = incidentId
-    ? await prisma.incident.findUnique({ where: { id: incidentId } })
-    : await prisma.report.findUnique({
-        where: { id: reportId },
-        include: { incident: { select: { number: true } } },
-      });
+  let target;
+  if (incidentId) {
+    target = await prisma.incident.findUnique({ where: { id: incidentId } });
+  } else {
+    target = await prisma.report.findUnique({
+      where: { id: reportId },
+      include: { incident: { select: { number: true } } },
+    });
+  }
   if (!target || !(await canSeeEstate(user, target.estateId))) throw notFound(kind);
   if (reportId && target.incidentId) {
     throw new AppError(
@@ -182,14 +178,13 @@ export async function createAssignment(
     }
     throw err;
   }
-  const full = await loadJob(job.id);
+  const createdJob = await loadJob(job.id);
   if (replaced) announce(await loadJob(replaced.id), 'reassigned');
-  announce(full, 'created');
-  return toAssignmentResponse(full);
+  announce(createdJob, 'created');
+  return toAssignmentResponse(createdJob);
 }
 
 /**
- * The assigned technician starts work: the target moves to IN_PROGRESS.
  * @param {{ id: string, role: string }} user
  * @param {string} assignmentId
  * @param {{ note?: string }} body
@@ -216,8 +211,7 @@ export async function startAssignment(user, assignmentId, { note } = {}) {
 }
 
 /**
- * The assigned technician says the work is done. The job waits for a manager; the target stays
- * IN_PROGRESS (residents still see "In progress").
+ * The target stays IN_PROGRESS until a manager confirms, so residents still see "In progress".
  * @param {{ id: string, role: string }} user
  * @param {string} assignmentId
  * @param {{ workDone: string }} body
@@ -238,8 +232,7 @@ export async function completeAssignment(user, assignmentId, { workDone }) {
 }
 
 /**
- * A manager confirms the fix: the job is CONFIRMED and the target (and an incident's reports)
- * becomes RESOLVED, which residents see.
+ * Resolves the target, and an incident's reports with it.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} assignmentId
  */
@@ -263,7 +256,6 @@ export async function confirmAssignment(user, assignmentId) {
 }
 
 /**
- * A manager sends the job back to the technician with a reason. The job is IN_PROGRESS again.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} assignmentId
  * @param {{ reason: string }} body
@@ -283,7 +275,7 @@ export async function sendBackAssignment(user, assignmentId, { reason }) {
 }
 
 /**
- * Job details (technicians only their own).
+ * Technicians can only see their own jobs.
  * @param {{ id: string, role: string }} user
  * @param {string} assignmentId
  */
@@ -305,32 +297,24 @@ async function page(where, query) {
 }
 
 /**
- * Jobs in the estates the user may see (managers, admins).
  * @param {{ id: string, role: string }} user
  * @param {{ estateId?: string, technicianId?: string, state?: string, page: number, pageSize: number }} query
  */
 export async function listAssignments(user, query) {
   const scope = await estateFilter(user, query.estateId);
-  const where = {
-    AND: [
-      scope.estateId
-        ? {
-            OR: [
-              { incident: { estateId: scope.estateId } },
-              { report: { estateId: scope.estateId } },
-            ],
-          }
-        : {},
-      query.technicianId ? { technicianId: query.technicianId } : {},
-      stateFilter(query.state),
-    ],
-  };
+  let estateCondition = {};
+  if (scope.estateId) {
+    estateCondition = {
+      OR: [{ incident: { estateId: scope.estateId } }, { report: { estateId: scope.estateId } }],
+    };
+  }
+  const technicianCondition = query.technicianId ? { technicianId: query.technicianId } : {};
+  const where = { AND: [estateCondition, technicianCondition, stateFilter(query.state)] };
   return page(where, query);
 }
 
 /**
- * The technician's own jobs. By default the ones still open: not started, in progress or
- * waiting for the manager.
+ * Defaults to open jobs: not started, in progress or waiting for the manager.
  * @param {{ id: string }} user
  * @param {{ state?: string, page: number, pageSize: number }} query
  */

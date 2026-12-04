@@ -1,5 +1,3 @@
-// notifications service: in-app notifications for staff: creating them (event handlers),
-// listing them and marking them read.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
@@ -7,19 +5,21 @@ import { FAULT_CATEGORIES } from '../../lib/choices.js';
 import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
 import { EVENTS, eventBus } from '../../events/eventBus.js';
 
-const categoryLabel = (value) => FAULT_CATEGORIES.find((c) => c.value === value)?.label ?? value;
+const categoryLabel = (category) =>
+  FAULT_CATEGORIES.find((choice) => choice.value === category)?.label ?? category;
 const TYPE_LABELS = {
   UNIT_FAULT: 'a single-flat fault',
   BUILDING_FAULT: 'a building fault',
   GRID_OUTAGE: 'a grid outage',
 };
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const place = (r) =>
-  r.unit ? `${r.building.name}, Flat ${r.unit.label}` : `${r.building.name} (common area)`;
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+const place = (report) =>
+  report.unit
+    ? `${report.building.name}, Flat ${report.unit.label}`
+    : `${report.building.name} (common area)`;
 
 /**
- * Who gets an estate's alerts: its active managers. If the estate has none, the active admins,
- * so an alert is never lost.
+ * An estate's active managers, or the active admins if it has none, so no alert is lost.
  * @param {string} estateId
  * @returns {Promise<string[]>} user ids
  */
@@ -28,16 +28,16 @@ export async function findEstateRecipients(estateId) {
     where: { role: 'MANAGER', isActive: true, estateRoles: { some: { estateId } } },
     select: { id: true },
   });
-  if (managers.length > 0) return managers.map((u) => u.id);
+  if (managers.length > 0) return managers.map((manager) => manager.id);
   const admins = await prisma.user.findMany({
     where: { role: 'ADMIN', isActive: true },
     select: { id: true },
   });
-  return admins.map((u) => u.id);
+  return admins.map((admin) => admin.id);
 }
 
 /**
- * Creates one notification per recipient and announces each on the event bus (for SSE).
+ * One notification per recipient, each also emitted on the event bus for SSE.
  * @param {string[]} userIds
  * @param {{ type: string, title: string, body: string, data?: object }} message
  * @returns {Promise<object[]>} the notifications created
@@ -47,7 +47,7 @@ export async function notifyUsers(userIds, { type, title, body, data }) {
   const rows = await prisma.notification.createManyAndReturn({
     data: userIds.map((userId) => ({ userId, type, title, body, data })),
   });
-  rows.forEach((n) => eventBus.emit(EVENTS.NOTIFICATION_CREATED, n));
+  for (const notification of rows) eventBus.emit(EVENTS.NOTIFICATION_CREATED, notification);
   return rows;
 }
 
@@ -77,24 +77,27 @@ const loadReport = (reportId) =>
  * @param {(category: string) => boolean} isGroupable
  */
 export async function notifyReportCreated({ reportId }, isGroupable) {
-  const r = await loadReport(reportId);
-  if (!r) return [];
-  const ref = formatReportRef(r.number);
-  if (r.isPotentiallyDangerous) {
-    const signs = r.keywordFlags.length > 0 ? r.keywordFlags.join(', ') : categoryLabel(r.category);
-    return notifyEstate(r.estateId, {
+  const report = await loadReport(reportId);
+  if (!report) return [];
+  const ref = formatReportRef(report.number);
+  if (report.isPotentiallyDangerous) {
+    const signs =
+      report.keywordFlags.length > 0
+        ? report.keywordFlags.join(', ')
+        : categoryLabel(report.category);
+    return notifyEstate(report.estateId, {
       type: 'DANGER_FLAG',
-      title: `Danger flagged: ${place(r)}`,
+      title: `Danger flagged: ${place(report)}`,
       body: `${ref} · ${signs}. Check it as soon as possible.`,
-      data: { reportId: r.id },
+      data: { reportId: report.id },
     });
   }
-  if (isGroupable(r.category)) return [];
-  return notifyEstate(r.estateId, {
+  if (isGroupable(report.category)) return [];
+  return notifyEstate(report.estateId, {
     type: 'NEW_REPORT',
-    title: `New report: ${categoryLabel(r.category)}`,
-    body: `${ref} · ${place(r)}`,
-    data: { reportId: r.id },
+    title: `New report: ${categoryLabel(report.category)}`,
+    body: `${ref} · ${place(report)}`,
+    data: { reportId: report.id },
   });
 }
 
@@ -149,23 +152,23 @@ export async function notifyRecurrence({ alertId, created }) {
  * The AI found danger signs the keyword check missed: alert the managers so a human looks at it.
  * The AI's opinion stays a suggestion; nothing on the report changes.
  * @param {{ reportId: string, status: string, keywordFlagged: boolean, dangerFlags: string[],
- *   suggestedSeverity: string|null, confidence: number|null }} result
+ *   suggestedSeverity: string|null, confidence: number|null }} triage
  */
-export async function notifyAiDanger(result) {
-  const worrying = result.dangerFlags.length > 0 || result.suggestedSeverity === 'CRITICAL';
-  if (result.status !== 'COMPLETED' || result.keywordFlagged || !worrying) return [];
-  const r = await loadReport(result.reportId);
-  if (!r) return [];
-  const signs = result.dangerFlags.length > 0 ? `: ${result.dangerFlags.join(', ')}` : '';
-  return notifyEstate(r.estateId, {
+export async function notifyAiDanger(triage) {
+  const worrying = triage.dangerFlags.length > 0 || triage.suggestedSeverity === 'CRITICAL';
+  if (triage.status !== 'COMPLETED' || triage.keywordFlagged || !worrying) return [];
+  const report = await loadReport(triage.reportId);
+  if (!report) return [];
+  const signs = triage.dangerFlags.length > 0 ? `: ${triage.dangerFlags.join(', ')}` : '';
+  const confidencePercent = Math.round((triage.confidence ?? 0) * 100);
+  return notifyEstate(report.estateId, {
     type: 'DANGER_FLAG',
-    title: `AI flagged possible danger: ${place(r)}`,
-    body: `${formatReportRef(r.number)} · AI suggests ${result.suggestedSeverity} (${Math.round((result.confidence ?? 0) * 100)}%)${signs}. Please check.`,
-    data: { reportId: r.id },
+    title: `AI flagged possible danger: ${place(report)}`,
+    body: `${formatReportRef(report.number)} · AI suggests ${triage.suggestedSeverity} (${confidencePercent}%)${signs}. Please check.`,
+    data: { reportId: report.id },
   });
 }
 
-/** Loads a job with what its notifications need. */
 const loadJob = (assignmentId) =>
   prisma.assignment.findUnique({
     where: { id: assignmentId },
@@ -184,10 +187,11 @@ const loadJob = (assignmentId) =>
     },
   });
 
-const jobLabel = (job) =>
-  job.incident
-    ? `${formatIncidentRef(job.incident.number)} · ${job.incident.title}`
-    : `${formatReportRef(job.report.number)} · ${categoryLabel(job.report.category)}, ${place(job.report)}`;
+function jobLabel(job) {
+  if (job.incident) return `${formatIncidentRef(job.incident.number)} · ${job.incident.title}`;
+  const { report } = job;
+  return `${formatReportRef(report.number)} · ${categoryLabel(report.category)}, ${place(report)}`;
+}
 const shorten = (text, max = 140) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /**
@@ -201,46 +205,44 @@ export async function notifyJobChange({ assignmentId, estateId, technicianId, ac
   const job = await loadJob(assignmentId);
   if (!job) return [];
   const label = jobLabel(job);
-  const data = {
-    assignmentId,
-    ...(job.incidentId && { incidentId: job.incidentId }),
-    ...(job.reportId && { reportId: job.reportId }),
-  };
+  const links = { assignmentId };
+  if (job.incidentId) links.incidentId = job.incidentId;
+  if (job.reportId) links.reportId = job.reportId;
   switch (action) {
     case 'created':
       return notifyUsers([technicianId], {
         type: 'ASSIGNMENT',
         title: 'New job assigned to you',
         body: job.note ? `${label} · Note: ${shorten(job.note)}` : label,
-        data,
+        data: links,
       });
     case 'completed':
       return notifyEstate(estateId, {
         type: 'JOB_COMPLETED',
         title: `Please confirm: ${job.technician.fullName} finished a job`,
         body: `${label} · ${shorten(job.workDone ?? '')}`,
-        data,
+        data: links,
       });
     case 'confirmed':
       return notifyUsers([technicianId], {
         type: 'STATUS_CHANGE',
         title: 'Job confirmed and resolved',
         body: label,
-        data,
+        data: links,
       });
     case 'reassigned':
       return notifyUsers([technicianId], {
         type: 'JOB_REASSIGNED',
         title: 'Job reassigned: you no longer need to work on it',
         body: job.reassignedReason ? `${label} · Reason: ${shorten(job.reassignedReason)}` : label,
-        data,
+        data: links,
       });
     case 'sent-back':
       return notifyUsers([technicianId], {
         type: 'JOB_SENT_BACK',
         title: 'Job sent back to you',
         body: `${label} · ${shorten(job.sentBackReason ?? '')}`,
-        data,
+        data: links,
       });
     default:
       return [];
@@ -249,24 +251,25 @@ export async function notifyJobChange({ assignmentId, estateId, technicianId, ac
 
 // ───────────────────────────── Staff endpoints ─────────────────────────────
 
-/** The Notification shape of the API. */
-export const toNotificationResponse = (n) => ({
-  id: n.id,
-  type: n.type,
-  title: n.title,
-  body: n.body,
-  data: n.data ?? {},
-  readAt: n.readAt,
-  createdAt: n.createdAt,
+/** Matches the Notification schema in openapi.yaml. */
+export const toNotificationResponse = (notification) => ({
+  id: notification.id,
+  type: notification.type,
+  title: notification.title,
+  body: notification.body,
+  data: notification.data ?? {},
+  readAt: notification.readAt,
+  createdAt: notification.createdAt,
 });
 
 /**
- * The user's notifications, newest first, with the unread count for the badge.
+ * Newest first, with the unread count for the badge.
  * @param {string} userId
  * @param {{ unread?: boolean, page: number, pageSize: number }} query
  */
 export async function listNotifications(userId, query) {
-  const where = { userId, ...(query.unread && { readAt: null }) };
+  const where = { userId };
+  if (query.unread) where.readAt = null;
   const [rows, total, unreadCount] = await prisma.$transaction([
     prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, ...toSkipTake(query) }),
     prisma.notification.count({ where }),
@@ -279,7 +282,7 @@ export async function listNotifications(userId, query) {
 }
 
 /**
- * Marks one of the user's notifications as read (already read is fine).
+ * Already read is fine.
  * @param {string} userId
  * @param {string} notificationId
  * @throws {AppError} 404 NOT_FOUND when it doesn't exist or belongs to someone else

@@ -1,4 +1,3 @@
-// analytics routes: /api/v1/analytics (managers and admins).
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/requireRole.js';

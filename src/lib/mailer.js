@@ -1,4 +1,4 @@
-// Mailer: sends through Brevo's HTTP API (HTTPS, port 443). Render's free plan blocks the
+// Sends through Brevo's HTTP API (HTTPS, port 443). Render's free plan blocks the
 // SMTP ports, so SMTP is not used. Message bodies are never logged: they can hold codes.
 import { env } from '../config/env.js';
 
@@ -12,17 +12,25 @@ const TIMEOUT_MS = 10_000;
  */
 export function parseSender(from) {
   const match = /^(.+?)\s*<([^<>\s]+)>$/.exec(from.trim());
-  return match ? { name: match[1].replace(/^"|"$/g, ''), email: match[2] } : { email: from.trim() };
+  if (!match) return { email: from.trim() };
+  return { name: match[1].replace(/^"|"$/g, ''), email: match[2] };
 }
 
 const sender = parseSender(env.MAIL_FROM);
 
 /**
- * Sends one email.
  * @param {{ to: string, subject: string, text: string, html?: string }} message
  * @throws {Error} when Brevo refuses the message or does not answer in time
  */
 export async function sendMail({ to, subject, text, html }) {
+  const payload = {
+    sender,
+    to: [{ email: to }],
+    subject,
+    textContent: text,
+  };
+  if (html) payload.htmlContent = html;
+
   const res = await fetch(BREVO_URL, {
     method: 'POST',
     headers: {
@@ -30,13 +38,7 @@ export async function sendMail({ to, subject, text, html }) {
       'content-type': 'application/json',
       accept: 'application/json',
     },
-    body: JSON.stringify({
-      sender,
-      to: [{ email: to }],
-      subject,
-      textContent: text,
-      ...(html && { htmlContent: html }),
-    }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {

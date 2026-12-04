@@ -1,22 +1,21 @@
-// analytics schemas: Zod schemas for the dashboard figures.
 import { z } from 'zod';
 
 const MAX_PERIOD_DAYS = 366;
 const date = z.iso
   .datetime({ offset: true })
-  .transform((v) => new Date(v))
+  .transform((text) => new Date(text))
   .optional();
 
 export const summaryQuery = z
   .object({ estateId: z.uuid('must be a valid id'), from: date, to: date })
-  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+  .refine((query) => !query.from || !query.to || query.from <= query.to, {
     message: 'from must be before to',
     path: ['from'],
   })
   .refine(
-    (q) => {
-      const to = q.to ?? new Date();
-      return !q.from || to.getTime() - q.from.getTime() <= MAX_PERIOD_DAYS * 86_400_000;
+    (query) => {
+      const to = query.to ?? new Date();
+      return !query.from || to.getTime() - query.from.getTime() <= MAX_PERIOD_DAYS * 86_400_000;
     },
     { message: `the period can be at most ${MAX_PERIOD_DAYS} days`, path: ['from'] },
   );

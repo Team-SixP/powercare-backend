@@ -1,4 +1,3 @@
-// analytics service: dashboard figures for one estate over a period.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { estateFilter } from '../properties/properties.service.js';
@@ -6,12 +5,14 @@ import { estateFilter } from '../properties/properties.service.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_PERIOD_DAYS = 30;
 const HOTSPOT_LIMIT = 5;
-// Nigeria is UTC+1 all year (no daylight saving), so days are counted in Lagos time.
+// Days are counted in Lagos time (UTC+1, no DST).
 const TIME_ZONE = 'Africa/Lagos';
 const LAGOS_OFFSET_MS = 60 * 60 * 1000;
+const STATUS_ORDER = ['REPORTED', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED'];
 
-/** The Lagos calendar day of a moment, as YYYY-MM-DD. */
-export const lagosDate = (d) => new Date(d.getTime() + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
+/** YYYY-MM-DD in Lagos time. */
+export const lagosDate = (moment) =>
+  new Date(moment.getTime() + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
 
 /** Every Lagos day from `from` to `to`, inclusive. */
 export function daysBetween(from, to) {
@@ -29,11 +30,9 @@ const byCountThen = (key) => (a, b) =>
   b.count - a.count || String(a[key]).localeCompare(String(b[key]));
 
 /**
- * Dashboard figures for an estate.
- * - Period figures (reports created from `from` to `to`): reports, incidents, byCategory,
- *   byStatus (their status now), hotspots, reportsPerDay (Lagos days, zero-filled) and
- *   averageResolutionHours (reports resolved in the period).
- * - "Open" figures are the current state, whatever the period.
+ * Period figures count reports created between `from` and `to`. byStatus is their status now,
+ * reportsPerDay is zero-filled, averageResolutionHours uses reports resolved in the period.
+ * "Open" figures ignore the period.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {{ estateId: string, from?: Date, to?: Date }} query
  * @throws {AppError} 403 FORBIDDEN (estate not linked), 404 NOT_FOUND (no such estate)
@@ -91,11 +90,11 @@ export async function getSummary(user, { estateId, from, to }) {
   ]);
 
   const units = await prisma.unit.findMany({
-    where: { id: { in: unitCounts.map((u) => u.unitId) } },
+    where: { id: { in: unitCounts.map((group) => group.unitId) } },
     select: { id: true, label: true, building: { select: { name: true } } },
   });
-  const unitById = new Map(units.map((u) => [u.id, u]));
-  const countByDay = new Map(perDay.map((r) => [r.day, r.count]));
+  const unitById = new Map(units.map((unit) => [unit.id, unit]));
+  const countByDay = new Map(perDay.map((row) => [row.day, row.count]));
   const hours = resolution?.hours;
 
   return {
@@ -103,25 +102,26 @@ export async function getSummary(user, { estateId, from, to }) {
     from,
     to,
     totals: { reports, openReports, incidents, openIncidents, dangerousOpen, openRecurrenceAlerts },
-    // AVG comes back as a Postgres numeric (Prisma Decimal); Number() turns it into a plain number.
+    // AVG comes back as a Prisma Decimal.
     averageResolutionHours: hours == null ? null : round1(Number(hours)),
     byCategory: categories
-      .map((c) => ({ category: c.category, count: c._count._all }))
+      .map((group) => ({ category: group.category, count: group._count._all }))
       .sort(byCountThen('category')),
     byStatus: statuses
-      .map((s) => ({ status: s.status, count: s._count._all }))
+      .map((group) => ({ status: group.status, count: group._count._all }))
       .sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status)),
-    hotspots: unitCounts.map((u) => ({
-      unitId: u.unitId,
-      unitLabel: unitById.get(u.unitId)?.label ?? null,
-      buildingName: unitById.get(u.unitId)?.building.name ?? null,
-      reportCount: u._count._all,
-    })),
+    hotspots: unitCounts.map((group) => {
+      const unit = unitById.get(group.unitId);
+      return {
+        unitId: group.unitId,
+        unitLabel: unit?.label ?? null,
+        buildingName: unit?.building.name ?? null,
+        reportCount: group._count._all,
+      };
+    }),
     reportsPerDay: daysBetween(from, to).map((date) => ({
       date,
       count: countByDay.get(date) ?? 0,
     })),
   };
 }
-
-const STATUS_ORDER = ['REPORTED', 'ASSIGNED', 'IN_PROGRESS', 'RESOLVED'];

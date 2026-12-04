@@ -5,7 +5,7 @@ import { runAiTriage } from './triage.service.js';
 /** @param {(event: string, name: string, fn: Function) => void} on */
 export function registerTriageEvents(on) {
   on(EVENTS.REPORT_CREATED, 'ai-triage', async ({ reportId }) => {
-    const result = await runAiTriage(reportId);
-    if (result) eventBus.emit(EVENTS.TRIAGE_COMPLETED, result);
+    const triage = await runAiTriage(reportId);
+    if (triage) eventBus.emit(EVENTS.TRIAGE_COMPLETED, triage);
   });
 }

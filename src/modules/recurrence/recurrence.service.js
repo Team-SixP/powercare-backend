@@ -1,5 +1,3 @@
-// recurrence service: detects flats whose same fault keeps coming back (report.created handler),
-// and lets managers work through the alerts.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
@@ -11,9 +9,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
 /**
- * report.created handler: counts the flat's reports in the same category within
- * recurrenceWindowDays. At or above recurrenceThreshold it creates an OPEN alert, or updates
- * the flat's active (not CLOSED) alert for that category, so there is never more than one.
+ * report.created handler. At or above recurrenceThreshold it creates an OPEN alert or updates
+ * the flat's active (not CLOSED) one for that category, so there's only ever one.
  * Common-area reports (no flat) are skipped.
  * @param {string} reportId
  * @returns {Promise<null | { alertId: string, estateId: string, unitId: string, category: string,
@@ -74,36 +71,36 @@ const alertInclude = {
   acknowledgedBy: { select: { id: true, fullName: true } },
 };
 
-/** The RecurrenceAlert shape of the API (alert loaded with unit.building and acknowledgedBy). */
-export function toRecurrenceAlert(a) {
+/** Matches RecurrenceAlert in openapi.yaml. Needs unit.building and acknowledgedBy loaded. */
+export function toRecurrenceAlert(alert) {
   return {
-    id: a.id,
-    unit: { id: a.unit.id, label: a.unit.label, buildingName: a.unit.building.name },
-    category: a.category,
-    occurrenceCount: a.occurrenceCount,
-    threshold: a.threshold,
-    windowDays: a.windowDays,
-    firstOccurrenceAt: a.firstOccurrenceAt,
-    lastOccurrenceAt: a.lastOccurrenceAt,
-    status: a.status,
-    acknowledgedBy: a.acknowledgedBy,
-    acknowledgedAt: a.acknowledgedAt,
-    note: a.note,
-    updatedAt: a.updatedAt,
-    createdAt: a.createdAt,
+    id: alert.id,
+    unit: { id: alert.unit.id, label: alert.unit.label, buildingName: alert.unit.building.name },
+    category: alert.category,
+    occurrenceCount: alert.occurrenceCount,
+    threshold: alert.threshold,
+    windowDays: alert.windowDays,
+    firstOccurrenceAt: alert.firstOccurrenceAt,
+    lastOccurrenceAt: alert.lastOccurrenceAt,
+    status: alert.status,
+    acknowledgedBy: alert.acknowledgedBy,
+    acknowledgedAt: alert.acknowledgedAt,
+    note: alert.note,
+    updatedAt: alert.updatedAt,
+    createdAt: alert.createdAt,
   };
 }
 
 /**
- * An alert as RecurrenceAlert, for live updates. No access check: callers filter by estate.
+ * For live updates. No access check: callers filter by estate.
  * @param {string} alertId
  */
 export async function getRecurrenceAlert(alertId) {
-  const a = await prisma.recurrenceAlert.findUnique({
+  const alert = await prisma.recurrenceAlert.findUnique({
     where: { id: alertId },
     include: alertInclude,
   });
-  return a && toRecurrenceAlert(a);
+  return alert && toRecurrenceAlert(alert);
 }
 
 // ───────────────────────────── Staff endpoints ─────────────────────────────
@@ -112,18 +109,16 @@ export async function getRecurrenceAlert(alertId) {
 const ALERT_ORDER = ['OPEN', 'ACKNOWLEDGED', 'INSPECTION_SCHEDULED', 'CLOSED'];
 
 /**
- * Alerts in the estates the user may see, most recent repeat first.
+ * Most recent repeat first.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {{ estateId?: string, status?: string, page: number, pageSize: number }} query
  *   status defaults to OPEN
  */
 export async function listRecurrenceAlerts(user, query) {
   const scope = await estateFilter(user, query.estateId);
-  const where = {
-    status: query.status ?? 'OPEN',
-    ...(scope.estateId && { unit: { building: { estateId: scope.estateId } } }),
-  };
-  const [rows, total] = await prisma.$transaction([
+  const where = { status: query.status ?? 'OPEN' };
+  if (scope.estateId) where.unit = { building: { estateId: scope.estateId } };
+  const [alerts, total] = await prisma.$transaction([
     prisma.recurrenceAlert.findMany({
       where,
       include: alertInclude,
@@ -132,11 +127,10 @@ export async function listRecurrenceAlerts(user, query) {
     }),
     prisma.recurrenceAlert.count({ where }),
   ]);
-  return { data: rows.map(toRecurrenceAlert), meta: toPageMeta(query, total) };
+  return { data: alerts.map(toRecurrenceAlert), meta: toPageMeta(query, total) };
 }
 
 /**
- * A manager acknowledges an alert, schedules an inspection or closes it, optionally with a note.
  * The first move away from OPEN records who acknowledged it.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} alertId
@@ -159,15 +153,16 @@ export async function updateRecurrenceAlert(user, alertId, { status, note }) {
       `Cannot move from ${alert.status} to ${status}`,
     );
   }
-  const firstAck = alert.status === 'OPEN';
+  const changes = { status };
+  if (note !== undefined) changes.note = note;
+  if (alert.status === 'OPEN') {
+    changes.acknowledgedById = user.id;
+    changes.acknowledgedAt = new Date();
+  }
   // Compare-and-set so two managers can't both move it.
   const { count } = await prisma.recurrenceAlert.updateMany({
     where: { id: alertId, status: alert.status },
-    data: {
-      status,
-      ...(note !== undefined && { note }),
-      ...(firstAck && { acknowledgedById: user.id, acknowledgedAt: new Date() }),
-    },
+    data: changes,
   });
   if (count === 0) {
     throw new AppError(
