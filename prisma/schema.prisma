@@ -93,6 +93,9 @@ enum NotificationType {
   ASSIGNMENT
   RECURRENCE_ALERT
   STATUS_CHANGE
+  JOB_COMPLETED
+  JOB_SENT_BACK
+  JOB_REASSIGNED
 }
 
 // ─────────────────────────────────────────────
@@ -111,17 +114,18 @@ model User {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  estateRoles         EstateStaff[]
-  refreshTokens       RefreshToken[]
-  oneTimeCodes        OneTimeCode[]
-  reports             Report[]          @relation("ReportedBy")
-  severityConfirmed   Report[]          @relation("SeverityConfirmedBy")
-  incidentsClassified Incident[]        @relation("ClassifiedBy")
-  assignmentsGiven    Assignment[]      @relation("AssignedBy")
-  assignmentsTaken    Assignment[]      @relation("AssignedTo")
-  statusChanges       StatusHistory[]
-  alertsAcknowledged  RecurrenceAlert[]
-  notifications       Notification[]
+  estateRoles          EstateStaff[]
+  refreshTokens        RefreshToken[]
+  oneTimeCodes         OneTimeCode[]
+  reports              Report[]          @relation("ReportedBy")
+  severityConfirmed    Report[]          @relation("SeverityConfirmedBy")
+  incidentsClassified  Incident[]        @relation("ClassifiedBy")
+  assignmentsGiven     Assignment[]      @relation("AssignedBy")
+  assignmentsTaken     Assignment[]      @relation("AssignedTo")
+  assignmentsConfirmed Assignment[]      @relation("ConfirmedBy")
+  statusChanges        StatusHistory[]
+  alertsAcknowledged   RecurrenceAlert[]
+  notifications        Notification[]
 
   @@map("users")
 }
@@ -379,22 +383,29 @@ model Incident {
 // A job is either an incident OR a single report (enforced by a CHECK in SQL migration)
 // Completion fields double as the maintenance history
 model Assignment {
-  id           String    @id @default(uuid())
-  incidentId   String?
-  reportId     String?
-  technicianId String
-  assignedById String
-  note         String?
-  isActive     Boolean   @default(true) // false when reassigned
-  assignedAt   DateTime  @default(now())
-  startedAt    DateTime?
-  completedAt  DateTime?
-  workDone     String? // what the technician fixed
+  id               String    @id @default(uuid())
+  incidentId       String?
+  reportId         String?
+  technicianId     String
+  assignedById     String
+  note             String?
+  isActive         Boolean   @default(true) // false when reassigned
+  assignedAt       DateTime  @default(now())
+  startedAt        DateTime?
+  completedAt      DateTime? // technician says it's done (cleared when sent back)
+  workDone         String? // what the technician fixed
+  confirmedAt      DateTime? // manager confirmed the fix; the target is then RESOLVED
+  confirmedById    String?
+  sentBackReason   String? // manager's reason the last time the job was sent back
+  sentBackAt       DateTime?
+  reassignedAt     DateTime? // set when another technician took over (isActive becomes false)
+  reassignedReason String? // optional reason the manager gave
 
-  incident   Incident? @relation(fields: [incidentId], references: [id])
-  report     Report?   @relation(fields: [reportId], references: [id])
-  technician User      @relation("AssignedTo", fields: [technicianId], references: [id])
-  assignedBy User      @relation("AssignedBy", fields: [assignedById], references: [id])
+  incident    Incident? @relation(fields: [incidentId], references: [id])
+  report      Report?   @relation(fields: [reportId], references: [id])
+  technician  User      @relation("AssignedTo", fields: [technicianId], references: [id])
+  assignedBy  User      @relation("AssignedBy", fields: [assignedById], references: [id])
+  confirmedBy User?     @relation("ConfirmedBy", fields: [confirmedById], references: [id])
 
   @@index([technicianId, isActive])
   @@index([incidentId])

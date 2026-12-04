@@ -11,6 +11,8 @@ export const EVENTS = Object.freeze({
   TRIAGE_COMPLETED: 'triage.completed',
   RECURRENCE_ALERT: 'recurrence.alert',
   NOTIFICATION_CREATED: 'notification.created',
+  ASSIGNMENT_CREATED: 'assignment.created',
+  ASSIGNMENT_UPDATED: 'assignment.updated',
 });
 
 // captureRejections: a rejected async handler emits 'error' instead of crashing the process.

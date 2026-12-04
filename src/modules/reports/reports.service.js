@@ -1,6 +1,8 @@
 // reports service: how reports are shown to staff. Listing, details, status changes and severity
 // confirmation come with the report endpoints.
 import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+import { assertTransition } from '../../lib/statusMachine.js';
 import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
 
 /** Prisma include for toReportSummary. */
@@ -57,4 +59,36 @@ export async function getReportSummary(reportId) {
     include: reportSummaryInclude,
   });
   return r && toReportSummary(r);
+}
+
+/**
+ * Moves a single report one step (compare-and-set) and writes history. Run inside a transaction.
+ * @param {import('@prisma/client').Prisma.TransactionClient} tx
+ * @param {{ id: string, status: string }} report as read before the move
+ * @param {string} status
+ * @param {{ userId: string, note?: string }} by
+ * @throws {AppError} 409 INVALID_STATUS_TRANSITION
+ */
+export async function moveReportStatus(tx, report, status, { userId, note }) {
+  assertTransition(report.status, status);
+  const { count } = await tx.report.updateMany({
+    where: { id: report.id, status: report.status },
+    data: { status, resolvedAt: status === 'RESOLVED' ? new Date() : null },
+  });
+  if (count === 0) {
+    throw new AppError(
+      409,
+      'INVALID_STATUS_TRANSITION',
+      'The status just changed; reload and try again',
+    );
+  }
+  await tx.statusHistory.create({
+    data: {
+      reportId: report.id,
+      fromStatus: report.status,
+      toStatus: status,
+      changedById: userId,
+      note,
+    },
+  });
 }

@@ -119,6 +119,7 @@ info:
     | 409 | REPORT_MANAGED_BY_INCIDENT | Change the incident instead |
     | 409 | TARGET_ALREADY_ASSIGNED | The incident / report already has an active job |
     | 409 | TECHNICIAN_NOT_IN_ESTATE | Technician is not linked to that estate |
+    | 409 | INVALID_JOB_STATE | Job action out of order (e.g. completing before starting, confirming a job not marked done, acting on a reassigned job) |
     | 409 | EMAIL_TAKEN | Email already used |
     | 409 | ALREADY_EXISTS | Building name / unit label already used |
     | 413 | FILE_TOO_LARGE | A photo is over 5 MB |
@@ -1601,7 +1602,11 @@ paths:
       summary: Assign a technician (manager, admin)
       description: |
         Give **either** `incidentId` **or** `reportId`, never both. Moves the target to `ASSIGNED`.
-        To reassign, create a new job: the previous active job is closed (`isActive: false`).
+        To reassign (e.g. the technician is taking too long), create a new job with an optional
+        `reassignReason`: the previous active job is closed (`isActive: false`, state `REASSIGNED`) and its
+        technician gets a `JOB_REASSIGNED` notification. The target keeps its status. The technician must be active and linked to the estate (`409 TECHNICIAN_NOT_IN_ESTATE`).
+        `409 TARGET_ALREADY_ASSIGNED` if that technician already has the job; `409 REPORT_MANAGED_BY_INCIDENT`
+        for a report that belongs to an incident (assign the incident).
       requestBody:
         required: true
         content:
@@ -1636,7 +1641,7 @@ paths:
       parameters:
         - name: state
           in: query
-          description: Defaults to open jobs (ASSIGNED and IN_PROGRESS)
+          description: Defaults to open jobs (ASSIGNED, IN_PROGRESS and AWAITING_CONFIRMATION)
           schema:
             $ref: '#/components/schemas/AssignmentState'
         - $ref: '#/components/parameters/Page'
@@ -2507,6 +2512,7 @@ components:
           STATUS_CHANGE,
           JOB_COMPLETED,
           JOB_SENT_BACK,
+          JOB_REASSIGNED,
         ]
       example: DANGER_FLAG
     AssignmentState:
@@ -3540,6 +3546,23 @@ components:
           nullable: true
           description: The manager's reason the last time the job was sent back
           example: null
+        sentBackAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the job was last sent back (show a "Sent back" badge while the state is IN_PROGRESS)
+          example: null
+        reassignedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When another technician took over this job (state REASSIGNED)
+          example: null
+        reassignedReason:
+          type: string
+          nullable: true
+          description: The manager's reason for reassigning, if given
+          example: null
     AssignmentCreate:
       description: Exactly one of `incidentId` or `reportId`.
       oneOf:
@@ -3559,6 +3582,11 @@ components:
               type: string
               maxLength: 500
               example: Check the Block B feeder pillar first.
+            reassignReason:
+              type: string
+              maxLength: 500
+              description: Why the job is moved from the current technician (only when reassigning)
+              example: No update after 3 hours
           additionalProperties: false
         - type: object
           title: For a single report
@@ -3573,6 +3601,9 @@ components:
               format: uuid
               example: 2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
             note:
+              type: string
+              maxLength: 500
+            reassignReason:
               type: string
               maxLength: 500
           additionalProperties: false
