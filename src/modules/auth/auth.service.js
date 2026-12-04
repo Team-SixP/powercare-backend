@@ -45,14 +45,9 @@ function session(user, refreshToken) {
  */
 export async function login({ email, password }) {
   const user = await prisma.user.findUnique({ where: { email }, include: userWithEstates });
+  // A pending account (no password yet) fails here too, with the same answer as a wrong
+  // password, so login can't be used to find out which emails are staff accounts.
   const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
-  if (user && user.isActive && user.passwordHash === null) {
-    throw new AppError(
-      403,
-      'EMAIL_NOT_VERIFIED',
-      'Activate your account first with the code sent to your email',
-    );
-  }
   if (!user || !passwordOk) throw invalidCredentials();
   if (!user.isActive)
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account has been deactivated');

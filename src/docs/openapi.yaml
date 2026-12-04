@@ -32,7 +32,9 @@ info:
     2. On the activation (OTP) screen they enter their email and the code: `POST /auth/verify-email`
        returns a `setupToken` (valid 15 minutes).
     3. They choose a password: `POST /auth/set-password` logs them in, exactly like `/auth/login`.
-    4. Until then, `/auth/login` answers `403 EMAIL_NOT_VERIFIED`: show the activation screen.
+    4. Until then, `/auth/login` answers `401 INVALID_CREDENTIALS`, the same as a wrong password, so
+       login doesn't reveal which emails are staff accounts. Put a permanent "New staff? Activate your
+       account" link on the login screen to the activation screen.
        "Resend code" calls `POST /auth/resend-code` (at most once a minute).
 
     ## Frontend pages linked from the emails
@@ -104,7 +106,6 @@ info:
     | 401 | TOKEN_EXPIRED | Access token expired: refresh and retry |
     | 401 | INVALID_CREDENTIALS | Wrong email or password |
     | 403 | ACCOUNT_DISABLED | The account was deactivated |
-    | 403 | EMAIL_NOT_VERIFIED | Account not activated yet: show the activation screen |
     | 400 | INVALID_CODE | Activation code wrong, used or expired |
     | 400 | INVALID_RESET_TOKEN | Password-reset step expired or already used: enter the code again |
     | 409 | EMAIL_LOCKED | The email of an activated account cannot be changed |
@@ -218,17 +219,12 @@ paths:
           $ref: '#/components/responses/InvalidCredentials'
         '403':
           description: |
-            `ACCOUNT_DISABLED` (deactivated) or `EMAIL_NOT_VERIFIED` (not activated yet: show the activation screen)
+            `ACCOUNT_DISABLED`: right password, but the account was deactivated
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               examples:
-                notVerified:
-                  value:
-                    error:
-                      code: EMAIL_NOT_VERIFIED
-                      message: Activate your account first with the code sent to your email
                 disabled:
                   value:
                     error:

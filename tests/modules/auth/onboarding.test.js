@@ -60,13 +60,19 @@ beforeEach(() => {
 const post = (path, body) => request(app).post(`/api/v1/auth/${path}`).send(body);
 
 describe('login before activation', () => {
-  it('answers EMAIL_NOT_VERIFIED so the app can show the activation screen', async () => {
+  it('answers like a wrong password, so login does not reveal pending accounts', async () => {
     prisma.user.findUnique.mockResolvedValue(pending);
-
     const res = await post('login', { email: pending.email, password: 'anything-at-all' });
 
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe('EMAIL_NOT_VERIFIED');
+    prisma.user.findUnique.mockResolvedValue(null);
+    const unknown = await post('login', {
+      email: 'nobody@example.com',
+      password: 'anything-at-all',
+    });
+
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual(unknown.body);
+    expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 });
 
