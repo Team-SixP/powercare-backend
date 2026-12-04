@@ -272,6 +272,7 @@ model Report {
   confirmedSeverity     Severity?
   severityConfirmedById String?
   severityConfirmedAt   DateTime?
+  severityNote          String? // why the person chose that severity
 
   incidentId String?
 
@@ -345,11 +346,12 @@ model Incident {
   estateId   String
   buildingId String? // null when it spans buildings (grid outage)
 
-  title      String // "Power outage — Block B"
-  type       IncidentType         @default(UNKNOWN)
-  typeSource ClassificationSource @default(SYSTEM)
-  severity   Severity?
-  status     WorkStatus           @default(REPORTED)
+  title        String // "Power outage — Block B"
+  type         IncidentType         @default(UNKNOWN)
+  typeSource   ClassificationSource @default(SYSTEM)
+  severity     Severity?
+  severityNote String? // why the person chose that severity
+  status       WorkStatus           @default(REPORTED)
 
   // Cached counts so the status board is one cheap read
   reportCount       Int @default(0)
@@ -445,6 +447,7 @@ model RecurrenceAlert {
   status            AlertStatus   @default(OPEN)
   acknowledgedById  String?
   acknowledgedAt    DateTime?
+  note              String? // latest note from the manager (e.g. when the inspection is)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 

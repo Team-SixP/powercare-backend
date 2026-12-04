@@ -150,10 +150,12 @@ describeDb('incidents endpoints', () => {
   it('lets a technician confirm severity without touching the reports', async () => {
     const res = await api('patch', `/${incidentId}/severity`, technician).send({
       severity: 'HIGH',
+      note: 'Feeder cable is overheating',
     });
 
     expect(res.status).toBe(200);
     expect(res.body.data.severity).toBe('HIGH');
+    expect(res.body.data.severityNote).toBe('Feeder cable is overheating');
     expect(res.body.data.reports.every((r) => r.confirmedSeverity === null)).toBe(true);
     expect(
       (await api('patch', `/${incidentId}/severity`, manager).send({ severity: 'BAD' })).status,
