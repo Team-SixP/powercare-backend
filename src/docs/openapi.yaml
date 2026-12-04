@@ -2013,6 +2013,12 @@ paths:
       tags: [Analytics]
       operationId: getAnalyticsSummary
       summary: Dashboard figures (manager, admin)
+      description: |
+        Period figures cover reports created from `from` to `to` (at most 366 days):
+        `totals.reports`, `totals.incidents`, `byCategory`, `byStatus` (their status now),
+        `hotspots` (top 5 flats) and `reportsPerDay` (Lagos days, every day listed, zeros included).
+        `averageResolutionHours` covers reports resolved in the period.
+        The `open…` and `dangerousOpen` totals are the current state, whatever the period.
       parameters:
         - name: estateId
           in: query
@@ -2049,6 +2055,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   # ───────────────────────────── Later (resident accounts) ─────────────────────────────
   /auth/register:
