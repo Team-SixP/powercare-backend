@@ -3,21 +3,12 @@
 // TRIAGE_URL, e.g. the local mock).
 // The caller decides what to do on failure; a report never fails because the AI failed.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { z } from 'zod';
 import { env } from '../config/env.js';
-import { FAULT_CATEGORIES, SEVERITIES, values } from './choices.js';
 import { buildChatRequest, chatUrl, parseChatAnswer } from './llmTriage.js';
+import { toTriageAnswer } from './triageContract.js';
 
 export const TRIAGE_RETRIES = 2;
 const RETRY_DELAYS_MS = [500, 1500];
-
-const responseSchema = z.object({
-  suggestedCategory: z.enum(values(FAULT_CATEGORIES)),
-  urgency: z.enum(values(SEVERITIES)),
-  dangerFlags: z.array(z.string().trim().min(1).max(60)).max(20).default([]),
-  confidence: z.number().min(0).max(1),
-  modelVersion: z.string().trim().min(1).max(100),
-});
 
 export class TriageError extends Error {
   /**
@@ -52,11 +43,9 @@ function buildCall(input, provider) {
   };
 }
 
-const toContract = (body, provider) => {
-  if (provider === 'cloudflare') return parseChatAnswer(body);
-  const parsed = responseSchema.safeParse(body);
-  return parsed.success ? parsed.data : null;
-};
+// Both providers end in the same contract check (triageContract.js).
+const toContract = (body, provider) =>
+  provider === 'cloudflare' ? parseChatAnswer(body) : toTriageAnswer(body);
 
 async function attemptOnce(input, fetchImpl, provider) {
   const { url, headers, body } = buildCall(input, provider);
@@ -82,11 +71,9 @@ async function attemptOnce(input, fetchImpl, provider) {
     });
   }
   const result = toContract(await res.json().catch(() => null), provider);
-  // A language model can occasionally reply off-format; one more try usually fixes it.
+  // Not retried: the same request (temperature 0) would most likely get the same answer.
   if (!result) {
-    throw new TriageError('Invalid response from the triage service', {
-      retryable: provider === 'cloudflare',
-    });
+    throw new TriageError('Invalid response from the triage service', { retryable: false });
   }
   return result;
 }

@@ -62,12 +62,13 @@ const schema = z.object({
   TRIAGE_PROVIDER: z.enum(['http', 'cloudflare']).default('http'),
   TRIAGE_URL: optional(z.url('must be a full URL, e.g. http://localhost:5001')),
   TRIAGE_API_KEY: optional(required),
-  TRIAGE_TIMEOUT_MS: positiveInt(5000),
+  // Per attempt. Defaults to 10000 for cloudflare (answers take 1–4 s) and 5000 for http.
+  TRIAGE_TIMEOUT_MS: optional(z.coerce.number().int().positive()),
   CLOUDFLARE_ACCOUNT_ID: optional(
     required.regex(/^[a-f0-9]{32}$/, 'must be the 32-character account id'),
   ),
   CLOUDFLARE_AI_TOKEN: optional(required),
-  CLOUDFLARE_AI_MODEL: required.default('@cf/meta/llama-4-scout-17b-16e-instruct'),
+  CLOUDFLARE_AI_MODEL: optional(required), // defaults to DEFAULT_CLOUDFLARE_AI_MODEL
 
   // Mock triage service (local dev only)
   MOCK_TRIAGE_PORT: positiveInt(5001),
@@ -94,32 +95,40 @@ const schema = z.object({
   ),
 });
 
-// Each triage provider needs its own settings.
-const withTriageRules = schema.superRefine((v, ctx) => {
-  const needs =
-    v.TRIAGE_PROVIDER === 'cloudflare'
-      ? ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_TOKEN']
-      : ['TRIAGE_URL', 'TRIAGE_API_KEY'];
-  for (const name of needs) {
-    if (!v[name]) {
-      ctx.addIssue({
-        code: 'custom',
-        path: [name],
-        message: `is required when TRIAGE_PROVIDER=${v.TRIAGE_PROVIDER}`,
-      });
-    }
-  }
-});
+const DEFAULT_CLOUDFLARE_AI_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 
-const parsed = withTriageRules.safeParse(process.env);
+/**
+ * Settings the chosen triage provider needs. Checked on the raw variables, separately from the
+ * schema, so these problems are listed together with every other one in a single run.
+ * @returns {string[]} problem lines
+ */
+function triageSettingProblems(vars) {
+  const isSet = (name) => typeof vars[name] === 'string' && vars[name].trim() !== '';
+  const provider = isSet('TRIAGE_PROVIDER') ? vars.TRIAGE_PROVIDER.trim() : 'http';
+  const needs = {
+    cloudflare: ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_TOKEN'],
+    http: ['TRIAGE_URL', 'TRIAGE_API_KEY'],
+  }[provider];
+  // An unknown provider is reported by the schema.
+  return (needs ?? [])
+    .filter((name) => !isSet(name))
+    .map((name) => `  - ${name}: is required when TRIAGE_PROVIDER=${provider}`);
+}
 
-if (!parsed.success) {
-  const problems = parsed.error.issues.map((issue) => {
-    const name = issue.path.join('.');
-    return process.env[issue.path[0]] === undefined
-      ? `  - ${name}: missing`
-      : `  - ${name}: ${issue.message}`;
-  });
+const parsed = schema.safeParse(process.env);
+const problems = [
+  ...(parsed.success
+    ? []
+    : parsed.error.issues.map((issue) => {
+        const name = issue.path.join('.');
+        return process.env[issue.path[0]] === undefined
+          ? `  - ${name}: missing`
+          : `  - ${name}: ${issue.message}`;
+      })),
+  ...triageSettingProblems(process.env),
+];
+
+if (problems.length > 0) {
   // The logger depends on env, so report with console.error. Values are never printed.
   console.error(
     `\nInvalid environment configuration (${envFile}):\n${problems.join('\n')}\n\n` +
@@ -128,7 +137,14 @@ if (!parsed.success) {
   process.exit(1);
 }
 
-const data = { ...parsed.data, DIRECT_URL: parsed.data.DIRECT_URL ?? parsed.data.DATABASE_URL };
+const data = {
+  ...parsed.data,
+  DIRECT_URL: parsed.data.DIRECT_URL ?? parsed.data.DATABASE_URL,
+  TRIAGE_TIMEOUT_MS:
+    parsed.data.TRIAGE_TIMEOUT_MS ??
+    (parsed.data.TRIAGE_PROVIDER === 'cloudflare' ? 10_000 : 5_000),
+  CLOUDFLARE_AI_MODEL: parsed.data.CLOUDFLARE_AI_MODEL ?? DEFAULT_CLOUDFLARE_AI_MODEL,
+};
 // schema.prisma reads DIRECT_URL straight from process.env, so make the default visible there too.
 process.env.DIRECT_URL ??= data.DIRECT_URL;
 
