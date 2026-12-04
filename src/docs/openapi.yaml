@@ -8,13 +8,11 @@ info:
 
     **Trying it here:** call `POST /auth/login` under **Auth** with a staff account. The access token is
     applied to every other call on this page automatically, so you don't need the Authorize button.
-    Use the filter box to jump to an endpoint.
 
     | | |
     | --- | --- |
     | Production | `https://powercare-api.onrender.com/api/v1` |
-    | Local | `http://localhost:4000/api/v1` |
-    | Raw spec (for code generators, Prism) | `/api/docs.json` |
+    | Raw spec | `/api/docs.json` |
     | Success | `{ "data": ... }`, lists add `"meta": { page, pageSize, total, totalPages }` |
     | Errors | `{ "error": { "code", "message", "details"? } }`: branch on `code`, not `message` |
     | IDs and dates | UUIDs; ISO 8601 in UTC. Show times in Africa/Lagos. |
@@ -40,8 +38,6 @@ info:
       traffic the first request can take up to a minute. Show a loading state rather than timing out early.
     - **Rate limits, per IP, per 15 minutes:** 300 requests overall, 20 on the public (QR) routes, 10
       failed logins. Over the limit you get `429 RATE_LIMITED` with a `Retry-After` header in seconds.
-    - **Mock server:** to build against the contract before an endpoint is ready, run
-      `npx @stoplight/prism-cli mock https://powercare-api.onrender.com/api/docs.json`.
 
     </details>
 
@@ -58,8 +54,6 @@ info:
        theft: every session of that user is logged out. Share one in-flight refresh between all requests,
        and between tabs too, e.g. with `navigator.locks.request('pc-refresh', ...)`.
     6. `POST /auth/logout` ends the session. Deactivated accounts get `403 ACCOUNT_DISABLED` at login.
-
-    Residents never log in. They report through a QR code and track with a reference plus tracking code.
 
     </details>
 
@@ -256,7 +250,7 @@ tags:
   - name: Recurrence alerts
     description: Same flat, same kind of fault, too often.
   - name: Notifications
-    description: In-app notifications (also sent by email).
+    description: In-app notifications for staff.
   - name: Realtime
     description: Live updates for the status board and manager alerts.
   - name: Analytics
