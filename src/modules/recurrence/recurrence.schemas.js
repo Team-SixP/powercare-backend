@@ -1,4 +1,3 @@
-// recurrence schemas: Zod schemas for recurrence alerts.
 import { z } from 'zod';
 import { ALERT_STATUSES, values } from '../../lib/choices.js';
 import { pageQuery } from '../../lib/pagination.js';

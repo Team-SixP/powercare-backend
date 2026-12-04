@@ -1,4 +1,4 @@
-// notifications routes: /api/v1/notifications (the logged-in user's) and /api/v1/events (SSE).
+// notificationsRouter is mounted at /api/v1/notifications, eventsRouter at /api/v1/events (SSE).
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { validate } from '../../middleware/validate.js';

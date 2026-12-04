@@ -1,10 +1,8 @@
-// AI triage through Cloudflare Workers AI (a hosted language model, OpenAI-compatible chat API).
-// Only the fault description and the resident's chosen category are sent: never names, phone
-// numbers or ids. The model's answer is checked against the triage contract before use.
+// Cloudflare Workers AI (OpenAI-compatible chat API). Only the description and category are
+// sent, never names, phone numbers or ids. The answer is checked against the triage contract.
 import { env } from '../config/env.js';
 import { toTriageAnswer } from './triageContract.js';
 
-/** Workers AI chat endpoint for the account. */
 export const chatUrl = (accountId = env.CLOUDFLARE_ACCOUNT_ID) =>
   `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
 export const MAX_DESCRIPTION_CHARS = 2000;
@@ -48,7 +46,7 @@ MEDIUM: a flat without power, repeated tripping, fluctuation that can damage app
 LOW: a single faulty bulb, switch or socket with no danger signs
 
 dangerFlags: each danger sign actually described, chosen only from
-${DANGER_FLAGS.map((f) => `"${f}"`).join(', ')}.
+${DANGER_FLAGS.map((flag) => `"${flag}"`).join(', ')}.
 Use [] when there are none. Never invent signs that are not described.
 
 confidence: your certainty in suggestedCategory, from 0 to 1.
@@ -60,7 +58,6 @@ Reply with one JSON object only, exactly these keys:
 {"suggestedCategory": "...", "urgency": "...", "dangerFlags": [...], "confidence": 0.0}`;
 
 /**
- * The chat request for one report.
  * @param {{ description: string, category: string }} input
  * @param {string} [model]
  */
@@ -97,8 +94,9 @@ function replyObject(body) {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '');
   try {
-    const value = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    return null;
   } catch {
     return null;
   }
@@ -114,21 +112,18 @@ function replyObject(body) {
  *   confidence: number, modelVersion: string }}
  */
 export function parseChatAnswer(body, model = env.CLOUDFLARE_AI_MODEL) {
-  const raw = replyObject(body);
-  if (!raw) return null;
-  const flags = Array.isArray(raw.dangerFlags) ? raw.dangerFlags : [];
+  const reply = replyObject(body);
+  if (!reply) return null;
+  const flags = Array.isArray(reply.dangerFlags) ? reply.dangerFlags : [];
+  const knownFlags = flags
+    .filter((flag) => typeof flag === 'string')
+    .map((flag) => flag.trim().toLowerCase())
+    .filter((flag) => DANGER_FLAGS.includes(flag));
   return toTriageAnswer({
-    suggestedCategory: raw.suggestedCategory,
-    urgency: raw.urgency,
-    dangerFlags: [
-      ...new Set(
-        flags
-          .filter((f) => typeof f === 'string')
-          .map((f) => f.trim().toLowerCase())
-          .filter((f) => DANGER_FLAGS.includes(f)),
-      ),
-    ],
-    confidence: raw.confidence,
+    suggestedCategory: reply.suggestedCategory,
+    urgency: reply.urgency,
+    dangerFlags: [...new Set(knownFlags)],
+    confidence: reply.confidence,
     modelVersion: `cloudflare:${model}`.slice(0, 100),
   });
 }

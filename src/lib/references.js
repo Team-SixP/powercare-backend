@@ -1,7 +1,7 @@
 // Public references: PCN-000123 for reports, INC-000045 for incidents.
 import { randomInt } from 'node:crypto';
 
-const pad = (n) => String(n).padStart(6, '0');
+const pad = (number) => String(number).padStart(6, '0');
 
 /** @param {number} number Report.number */
 export const formatReportRef = (number) => `PCN-${pad(number)}`;
@@ -33,6 +33,7 @@ export function generateTrackingCode() {
  * @param {string} code
  */
 export function normalizeTrackingCode(code) {
-  const raw = code.toUpperCase().replace(/[\s-]/g, '');
-  return raw.length === 6 ? `${raw.slice(0, 3)}-${raw.slice(3)}` : raw;
+  const compact = code.toUpperCase().replace(/[\s-]/g, '');
+  if (compact.length !== 6) return compact;
+  return `${compact.slice(0, 3)}-${compact.slice(3)}`;
 }

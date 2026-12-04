@@ -1,10 +1,9 @@
-// properties schemas: Zod schemas for estates, staff links, buildings, flats and QR codes.
 import { z } from 'zod';
 import { pageQuery } from '../../lib/pagination.js';
 
 const id = z.uuid('must be a valid id');
 const text = (min, max) => z.string().trim().min(min).max(max);
-const atLeastOne = (o) => Object.values(o).some((v) => v !== undefined);
+const atLeastOne = (body) => Object.values(body).some((field) => field !== undefined);
 const oneField = { message: 'send at least one field to change' };
 
 export const estateIdParams = z.object({ estateId: id });
@@ -22,7 +21,12 @@ const estateFields = {
 };
 export const createEstateBody = z.object(estateFields).strict();
 export const updateEstateBody = z
-  .object(Object.fromEntries(Object.entries(estateFields).map(([k, v]) => [k, v.optional()])))
+  .object({
+    name: estateFields.name.optional(),
+    address: estateFields.address.optional(),
+    city: estateFields.city.optional(),
+    state: estateFields.state.optional(),
+  })
   .strict()
   .refine(atLeastOne, oneField);
 

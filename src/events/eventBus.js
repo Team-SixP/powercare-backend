@@ -3,7 +3,6 @@
 import { EventEmitter } from 'node:events';
 import { logger } from '../config/logger.js';
 
-/** Event names used across modules. */
 export const EVENTS = Object.freeze({
   REPORT_CREATED: 'report.created',
   INCIDENT_CREATED: 'incident.created',

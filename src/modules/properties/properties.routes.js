@@ -1,4 +1,3 @@
-// properties routes: /api/v1/estates, /api/v1/buildings and /api/v1/units.
 // Estate access (EstateStaff) is checked in the service.
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';

@@ -1,1 +1,1 @@
-// triage routes: Express router for AI triage results and the keyword danger rules.
+// Empty: triage has no endpoints yet, it runs off report.created.

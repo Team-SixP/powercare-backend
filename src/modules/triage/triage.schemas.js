@@ -1,1 +1,1 @@
-// triage schemas: Zod schemas for the body, params and query of AI triage results and the keyword danger rules.
+// Empty: triage has no endpoints yet, it runs off report.created.

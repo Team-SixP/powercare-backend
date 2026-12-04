@@ -1,4 +1,3 @@
-// assignments schemas: Zod schemas for technician jobs.
 import { z } from 'zod';
 import { pageQuery } from '../../lib/pagination.js';
 
@@ -19,11 +18,11 @@ export const createAssignmentBody = z
     reportId: z.uuid().optional(),
     technicianId: z.uuid(),
     note,
-    // Only used when the target already has a job: why it is being moved to someone else.
+    // Only used when the target already has a job.
     reassignReason: z.string().trim().max(500).optional(),
   })
   .strict()
-  .refine((b) => Boolean(b.incidentId) !== Boolean(b.reportId), {
+  .refine((body) => Boolean(body.incidentId) !== Boolean(body.reportId), {
     message: 'give either incidentId or reportId, not both',
     path: ['incidentId'],
   });

@@ -37,5 +37,7 @@ export function errorHandler(err, req, res, next) {
     req.log?.error({ err }, 'Unhandled error');
   }
 
-  res.status(status).json({ error: { code, message, ...(details !== undefined && { details }) } });
+  const error = { code, message };
+  if (details !== undefined) error.details = details;
+  res.status(status).json({ error });
 }

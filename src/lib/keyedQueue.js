@@ -7,12 +7,12 @@ const tails = new Map();
 /**
  * @template T
  * @param {string} key
- * @param {() => Promise<T>} fn
+ * @param {() => Promise<T>} task
  * @returns {Promise<T>}
  */
-export function runExclusive(key, fn) {
+export function runExclusive(key, task) {
   const previous = tails.get(key) ?? Promise.resolve();
-  const run = previous.then(fn, fn);
+  const run = previous.then(task, task);
   const tail = run.catch(() => {});
   tails.set(key, tail);
   tail.then(() => {

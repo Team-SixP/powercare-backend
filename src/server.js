@@ -1,4 +1,3 @@
-// Starts the HTTP server and shuts it down gracefully on SIGTERM / SIGINT.
 import http from 'node:http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
@@ -41,9 +40,13 @@ async function shutdown(reason, exitCode = 0) {
     closeAllStreams();
     // Stop accepting connections and wait for in-flight requests to finish.
     await new Promise((resolve, reject) => {
-      server.close((err) =>
-        err && err.code !== 'ERR_SERVER_NOT_RUNNING' ? reject(err) : resolve(),
-      );
+      server.close((err) => {
+        if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') {
+          reject(err);
+        } else {
+          resolve();
+        }
+      });
       server.closeIdleConnections();
     });
     // Let report handlers (grouping, AI triage, …) finish before closing the database.

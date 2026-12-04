@@ -1,4 +1,3 @@
-// Access tokens (JWT), refresh tokens and random codes.
 import { createHash, randomBytes } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
@@ -8,7 +7,6 @@ export const JWT_ISSUER = 'powercare-api';
 export const JWT_AUDIENCE = 'powercare-web';
 
 /**
- * Signs a short-lived access token.
  * @param {{ id: string, role: string }} user
  * @returns {{ token: string, expiresIn: number }} expiresIn is in seconds
  */
@@ -25,7 +23,6 @@ export function signAccessToken(user) {
 }
 
 /**
- * Verifies an access token.
  * @param {string} token
  * @returns {{ id: string, role: string }}
  * @throws {AppError} 401 TOKEN_EXPIRED or UNAUTHORIZED

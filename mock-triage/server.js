@@ -1,4 +1,4 @@
-// Fake AI triage service for local development. Implements the contract in CLAUDE.md:
+// Fake AI triage service for local dev, same contract as CLAUDE.md:
 // POST /triage  (x-api-key)  { reportId, description, category }
 //   → { suggestedCategory, urgency, dangerFlags, confidence, modelVersion }
 // MOCK_TRIAGE_DELAY_MS and MOCK_TRIAGE_FAIL_RATE simulate slow or failing AI to exercise timeouts and retries.
@@ -117,9 +117,9 @@ app.post('/triage', async (req, res) => {
       .json({ error: { code: 'MOCK_FAILURE', message: 'Simulated triage failure' } });
   }
 
-  const result = triage(parsed.data);
-  logger.info({ reportId: parsed.data.reportId, ...result }, 'mock triage');
-  return res.json(result);
+  const answer = triage(parsed.data);
+  logger.info({ reportId: parsed.data.reportId, ...answer }, 'mock triage');
+  return res.json(answer);
 });
 
 app.listen(env.MOCK_TRIAGE_PORT, () => {

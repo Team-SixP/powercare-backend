@@ -1,4 +1,3 @@
-// users controller: thin handlers for staff accounts (admin only).
 import { sendActivationCode } from '../auth/onboarding.service.js';
 import * as usersService from './users.service.js';
 
@@ -23,7 +22,8 @@ export async function updateUser(req, res) {
     req.validated.body,
     req.user,
   );
+  const body = { data: usersService.toUserResponse(user) };
   // A corrected email gets a fresh activation code (older codes stop working).
-  const meta = emailChanged ? { activationEmailSent: await sendActivationCode(user) } : undefined;
-  res.json({ data: usersService.toUserResponse(user), ...(meta && { meta }) });
+  if (emailChanged) body.meta = { activationEmailSent: await sendActivationCode(user) };
+  res.json(body);
 }

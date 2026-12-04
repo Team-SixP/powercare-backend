@@ -23,22 +23,27 @@ if (units.length === 0) {
   process.exit(1);
 }
 
-const results = await Promise.all(
+const submissions = await Promise.all(
   units.map(async (unit, i) => {
     const form = new FormData();
     form.set('qrToken', unit.qrToken);
     form.set('category', 'NO_POWER');
     form.set('description', DESCRIPTIONS[i % DESCRIPTIONS.length]);
-    const res = await fetch(`${apiBase}/api/v1/public/reports`, { method: 'POST', body: form });
-    const body = await res.json().catch(() => ({}));
+    const response = await fetch(`${apiBase}/api/v1/public/reports`, {
+      method: 'POST',
+      body: form,
+    });
+    const body = await response.json().catch(() => ({}));
     return {
       flat: unit.label,
-      status: res.status,
+      status: response.status,
       reference: body.data?.reference ?? body.error?.code,
     };
   }),
 );
-console.table(results);
-const ok = results.filter((r) => r.status === 201).length;
-console.log(`${ok}/${results.length} reports accepted. They should now be one Block B incident.`);
-process.exit(ok === results.length ? 0 : 1);
+console.table(submissions);
+const acceptedCount = submissions.filter((submission) => submission.status === 201).length;
+console.log(
+  `${acceptedCount}/${submissions.length} reports accepted. They should now be one Block B incident.`,
+);
+process.exit(acceptedCount === submissions.length ? 0 : 1);

@@ -1,4 +1,3 @@
-// public controller: thin handlers for the no-login QR endpoints.
 import * as publicService from './public.service.js';
 
 export function getMeta(_req, res) {

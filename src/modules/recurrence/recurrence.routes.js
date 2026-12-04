@@ -1,4 +1,3 @@
-// recurrence routes: /api/v1/recurrence-alerts (managers and admins).
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/requireRole.js';

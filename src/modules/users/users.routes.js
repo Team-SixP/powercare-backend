@@ -1,4 +1,3 @@
-// users routes: /api/v1/users (admin only).
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { requireRole } from '../../middleware/requireRole.js';

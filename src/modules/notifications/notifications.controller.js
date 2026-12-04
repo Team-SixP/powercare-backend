@@ -1,4 +1,3 @@
-// notifications controller: thin handlers for notifications and the live-update stream.
 import { AppError } from '../../lib/AppError.js';
 import { REFRESH_COOKIE } from '../auth/auth.controller.js';
 import { authenticateStream } from '../auth/auth.service.js';
@@ -23,10 +22,10 @@ export async function markAllRead(req, res) {
 export async function streamEvents(req, res) {
   const user = await authenticateStream(req.cookies?.[REFRESH_COOKIE]);
   if (user.role === 'RESIDENT') throw new AppError(403, 'FORBIDDEN', 'Staff only');
-  const visible = await getVisibleEstateIds(user);
+  const visibleEstateIds = await getVisibleEstateIds(user);
   const { estateId } = req.validated.query;
-  if (estateId && visible && !visible.includes(estateId)) {
+  if (estateId && visibleEstateIds && !visibleEstateIds.includes(estateId)) {
     throw new AppError(403, 'FORBIDDEN', 'You do not have access to this estate');
   }
-  openStream(req, res, { user, estateIds: estateId ? [estateId] : visible });
+  openStream(req, res, { user, estateIds: estateId ? [estateId] : visibleEstateIds });
 }

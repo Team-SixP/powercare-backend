@@ -35,11 +35,8 @@ const isPending = (user) => Boolean(user?.isActive && user.passwordHash === null
 /** Activated and allowed in: can reset a forgotten password. */
 const isActivated = (user) => Boolean(user?.isActive && user.passwordHash !== null);
 
-const escapeHtml = (s) =>
-  String(s).replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
 
 const EMAIL_COPY = {
   [ACTIVATE]: {
@@ -65,8 +62,8 @@ const EMAIL_COPY = {
 };
 
 /**
- * Builds the email that carries a code. With an app URL it includes a button to the right
- * frontend page with the email filled in; the code itself is never put in the link.
+ * With an app URL the email gets a button to the frontend page with the email prefilled.
+ * The code itself never goes in the link.
  * @param {'VERIFY_EMAIL'|'RESET_PASSWORD'} purpose
  * @param {{ email: string, fullName: string }} user
  * @param {string} code
@@ -77,9 +74,12 @@ export function buildCodeEmail(purpose, user, code, appUrl = env.APP_URL) {
   const link = appUrl ? `${appUrl}${copy.path}?email=${encodeURIComponent(user.email)}` : null;
   const expiry = `The code expires in ${CODE_TTL_MINUTES} minutes; you can ask for a new one from the same screen.`;
 
+  const howTo = link
+    ? `${copy.button}: ${link}\n${copy.steps}\n\n`
+    : `${copy.noButton} ${copy.steps}\n\n`;
   const text =
     `Hello ${user.fullName},\n\n${copy.intro}\n\n${copy.codeLabel}: ${code}\n\n` +
-    (link ? `${copy.button}: ${link}\n${copy.steps}\n\n` : `${copy.noButton} ${copy.steps}\n\n`) +
+    howTo +
     `${expiry}\n\n${copy.ignore}\n`;
 
   const button = link
@@ -100,7 +100,7 @@ ${button}
 }
 
 /**
- * Creates a new code for a purpose (cancelling older ones of that purpose) and emails it.
+ * Cancels older codes of the same purpose, then emails a new one.
  * @param {{ id: string, email: string, fullName: string }} user
  * @param {'VERIFY_EMAIL'|'RESET_PASSWORD'} purpose
  * @returns {Promise<boolean>} whether the email was sent
@@ -140,13 +140,13 @@ async function issueCodeWithCooldown(user, purpose) {
     where: { userId: user.id, purpose },
     orderBy: { createdAt: 'desc' },
   });
-  const cooling =
+  const coolingDown =
     latest && Date.now() - latest.createdAt.getTime() < RESEND_COOLDOWN_SECONDS * 1000;
-  if (!cooling) await issueCode(user, purpose);
+  if (!coolingDown) await issueCode(user, purpose);
 }
 
 /**
- * Checks a code for a purpose and uses it up. Every failure gives the same INVALID_CODE.
+ * Uses the code up. Every failure gives the same INVALID_CODE.
  * @throws {AppError} 400 INVALID_CODE
  */
 async function consumeCode(user, purpose, code) {
@@ -159,10 +159,10 @@ async function consumeCode(user, purpose, code) {
 
   if (!codeMatches(code, stored.codeHash)) {
     const attempts = stored.attempts + 1;
-    await prisma.oneTimeCode.update({
-      where: { id: stored.id },
-      data: { attempts, ...(attempts >= MAX_ATTEMPTS && { consumedAt: now }) },
-    });
+    const changes = { attempts };
+    // Too many wrong guesses burns the code.
+    if (attempts >= MAX_ATTEMPTS) changes.consumedAt = now;
+    await prisma.oneTimeCode.update({ where: { id: stored.id }, data: changes });
     throw invalidCode();
   }
 
@@ -178,15 +178,15 @@ async function consumeCode(user, purpose, code) {
 // ── Activation ──────────────────────────────────────────────
 
 /**
- * Emails a new activation code. Used when an admin creates an account or corrects its email.
+ * Used when an admin creates an account or corrects its email.
  * @param {{ id: string, email: string, fullName: string }} user
  * @returns {Promise<boolean>} whether the email was sent
  */
 export const sendActivationCode = (user) => issueCode(user, ACTIVATE);
 
 /**
- * Sends a new activation code if the email belongs to an account waiting for activation.
- * Always looks the same to the caller, so it can't be used to discover accounts.
+ * Only sends if the account is waiting for activation. The response is the same either way
+ * so it can't be used to discover accounts.
  * @param {string} email lower-cased
  */
 export async function resendActivationCode(email) {
@@ -195,8 +195,8 @@ export async function resendActivationCode(email) {
 }
 
 /**
- * Checks the activation code. On success the email counts as verified and a short-lived
- * setup token is returned for choosing the password.
+ * On success the email counts as verified and a short-lived setup token is returned for
+ * choosing the password.
  * @param {{ email: string, code: string }} input
  * @returns {Promise<{ setupToken: string, expiresIn: number }>}
  * @throws {AppError} 400 INVALID_CODE (same answer for every failure)
@@ -238,8 +238,8 @@ export async function setPassword({ setupToken, password }) {
 // ── Forgot password ─────────────────────────────────────────
 
 /**
- * "Forgot password?": emails a reset code to an activated account. An account still waiting
- * for activation gets a fresh activation code instead. Always looks the same to the caller.
+ * An account still waiting for activation gets a fresh activation code instead. The response
+ * is the same either way.
  * @param {string} email lower-cased
  */
 export async function forgotPassword(email) {
@@ -249,7 +249,6 @@ export async function forgotPassword(email) {
 }
 
 /**
- * Checks the reset code and returns a short-lived reset token for choosing the new password.
  * @param {{ email: string, code: string }} input
  * @returns {Promise<{ resetToken: string, expiresIn: number }>}
  * @throws {AppError} 400 INVALID_CODE (same answer for every failure)
@@ -264,21 +263,21 @@ export async function verifyResetCode({ email, code }) {
 }
 
 /**
- * Sets the new password, logs the person out everywhere else and starts a new session.
+ * Also logs the person out everywhere else and starts a new session.
  * @param {{ resetToken: string, password: string }} input
  * @throws {AppError} 400 INVALID_RESET_TOKEN
  */
 export async function resetPassword({ resetToken, password }) {
-  let current;
+  let user;
   const userId = await verifyResetToken(resetToken, async (id) => {
-    current = await prisma.user.findUnique({ where: { id } });
-    return current?.isActive ? current : null;
+    user = await prisma.user.findUnique({ where: { id } });
+    return user?.isActive ? user : null;
   });
   const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
   // Compare-and-set on the old hash: two requests with the same token can't both succeed.
   const { count } = await prisma.user.updateMany({
-    where: { id: userId, passwordHash: current.passwordHash, isActive: true },
+    where: { id: userId, passwordHash: user.passwordHash, isActive: true },
     data: { passwordHash },
   });
   if (count === 0) {

@@ -1,7 +1,5 @@
-// Calls the AI triage provider (contract in CLAUDE.md) with a timeout and retries:
-// "cloudflare" (Workers AI hosted model, see llmTriage.js) or "http" (a contract service at
-// TRIAGE_URL, e.g. the local mock).
-// The caller decides what to do on failure; a report never fails because the AI failed.
+// Providers: "cloudflare" (llmTriage.js) or "http" (a contract service at TRIAGE_URL, e.g. the mock).
+// Throws on failure and lets the caller decide; a report must never fail because the AI did.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { env } from '../config/env.js';
 import { buildChatRequest, chatUrl, parseChatAnswer } from './llmTriage.js';
@@ -70,17 +68,17 @@ async function attemptOnce(input, fetchImpl, provider) {
       retryable: res.status >= 500 || res.status === 429,
     });
   }
-  const result = toContract(await res.json().catch(() => null), provider);
+  const answer = toContract(await res.json().catch(() => null), provider);
   // Not retried: the same request (temperature 0) would most likely get the same answer.
-  if (!result) {
+  if (!answer) {
     throw new TriageError('Invalid response from the triage service', { retryable: false });
   }
-  return result;
+  return answer;
 }
 
 /**
- * Asks the AI triage service for a suggestion: TRIAGE_TIMEOUT_MS per attempt, up to
- * TRIAGE_RETRIES retries on timeouts, network errors and 5xx/429.
+ * TRIAGE_TIMEOUT_MS per attempt, up to TRIAGE_RETRIES retries on timeouts, network errors and
+ * 5xx/429.
  * @param {{ reportId: string, description: string, category: string }} input
  * @param {{ fetchImpl?: typeof fetch, retryDelaysMs?: number[], provider?: 'http'|'cloudflare' }} [opts]
  *   for tests

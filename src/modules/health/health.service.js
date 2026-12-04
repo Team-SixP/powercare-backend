@@ -6,8 +6,7 @@ import { AppError } from '../../lib/AppError.js';
 const DB_TIMEOUT_MS = 3000;
 
 /**
- * Checks that the API is up and the database answers a trivial query.
- * Also reports the deployed commit so the deploy pipeline can tell when the new version is live.
+ * `commit` lets the deploy pipeline tell when the new version is live.
  * @returns {Promise<{ status: 'ok', db: 'up', dbLatencyMs: number, uptimeSeconds: number, commit: string | null }>}
  * @throws {AppError} 503 DB_UNAVAILABLE when the database is unreachable or too slow
  */

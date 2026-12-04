@@ -1,7 +1,6 @@
-// Instant danger check, run inside the request before the response (no AI involved).
-// Matches English and common Nigerian Pidgin phrasing in the description.
+// Runs inside the request, before the response, so danger alerts don't wait on the AI.
+// Covers English and common Nigerian Pidgin phrasing.
 
-/** Each rule: the flag stored on the report, the patterns that trigger it, and advice for the resident. */
 export const DANGER_RULES = [
   {
     flag: 'sparks',
@@ -27,7 +26,7 @@ export const DANGER_RULES = [
       /\bdey hot\b/,
       /\boverheat(ing|ed)?\b/,
     ],
-    // "My bulb burnt / tube don burn" means a blown bulb, not a fire (unless something smells or melts).
+    // "Bulb burnt / tube don burn" is a blown bulb, not a fire, unless something smells or melts.
     unless: [
       /\b(bulbs?|lamps?|tubes?|fluorescents?)\b[^.]{0,25}\bburn|\bburn(t|ed)?\b[^.]{0,15}\b(bulbs?|lamps?|tubes?)\b/,
     ],
@@ -75,15 +74,15 @@ const GENERAL_ADVICE =
   'A technician has been alerted. Keep away from the fault until it has been checked.';
 
 /**
- * Checks a report for danger signs.
  * @param {{ description: string, category: string }} report
  * @returns {{ isPotentiallyDangerous: boolean, keywordFlags: string[], safetyAdvice: string[] }}
  */
 export function checkDanger({ description, category }) {
   const text = description.toLowerCase();
   const matched = DANGER_RULES.filter((rule) => {
-    if (!rule.patterns.some((p) => p.test(text))) return false;
-    const excused = rule.unless?.some((p) => p.test(text)) && !rule.unlessAlso?.test(text);
+    if (!rule.patterns.some((pattern) => pattern.test(text))) return false;
+    const excused =
+      rule.unless?.some((pattern) => pattern.test(text)) && !rule.unlessAlso?.test(text);
     return !excused;
   });
   const keywordFlags = matched.map((rule) => rule.flag);
