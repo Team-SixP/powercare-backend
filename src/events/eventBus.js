@@ -6,6 +6,11 @@ import { logger } from '../config/logger.js';
 /** Event names used across modules. */
 export const EVENTS = Object.freeze({
   REPORT_CREATED: 'report.created',
+  INCIDENT_CREATED: 'incident.created',
+  INCIDENT_UPDATED: 'incident.updated',
+  TRIAGE_COMPLETED: 'triage.completed',
+  RECURRENCE_ALERT: 'recurrence.alert',
+  NOTIFICATION_CREATED: 'notification.created',
 });
 
 // captureRejections: a rejected async handler emits 'error' instead of crashing the process.

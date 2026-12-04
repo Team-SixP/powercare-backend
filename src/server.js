@@ -4,8 +4,12 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { prisma } from './config/prisma.js';
 import { buildApp } from './app.js';
+import { drainEventHandlers, registerEventHandlers } from './events/register.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const DRAIN_TIMEOUT_MS = 5_000;
+
+registerEventHandlers();
 
 const server = http.createServer(buildApp());
 
@@ -39,6 +43,8 @@ async function shutdown(reason, exitCode = 0) {
       );
       server.closeIdleConnections();
     });
+    // Let report handlers (grouping, AI triage, …) finish before closing the database.
+    await drainEventHandlers(DRAIN_TIMEOUT_MS);
     await prisma.$disconnect();
     logger.info('Shutdown complete');
   } catch (err) {
