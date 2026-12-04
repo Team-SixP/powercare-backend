@@ -1,108 +1,340 @@
-// assignments service: how jobs are shown. Creating, starting, completing, confirming and
-// sending back jobs come with the assignment endpoints.
-import { FAULT_CATEGORIES } from '../../lib/choices.js';
-import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
+// assignments service: technician jobs. A manager assigns a technician to an incident or a single
+// report; the technician starts and marks it done; a manager confirms (target RESOLVED) or sends
+// it back. Reassigning closes the previous job.
+import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
+import { formatIncidentRef } from '../../lib/references.js';
+import { EVENTS, eventBus } from '../../events/eventBus.js';
+import { moveIncidentStatus } from '../incidents/incidents.service.js';
+import { canSeeEstate, estateFilter } from '../properties/properties.service.js';
+import { moveReportStatus } from '../reports/reports.service.js';
+import { assignmentInclude, stateFilter, toAssignmentResponse } from './assignments.format.js';
 
-const categoryLabel = (v) => FAULT_CATEGORIES.find((c) => c.value === v)?.label ?? v;
+const notFound = (what = 'Job') => new AppError(404, 'NOT_FOUND', `${what} not found`);
+const wrongState = (message) => new AppError(409, 'INVALID_JOB_STATE', message);
+const notYours = () =>
+  new AppError(403, 'FORBIDDEN', 'Only the technician assigned to this job can do this');
 
-const person = { select: { id: true, fullName: true } };
+const jobEstateId = (job) => job.incident?.estateId ?? job.report.estateId;
+const loadJob = (id) => prisma.assignment.findUnique({ where: { id }, include: assignmentInclude });
 
-/** Prisma include for toAssignmentResponse. */
-export const assignmentInclude = {
-  technician: { select: { id: true, fullName: true, phone: true } },
-  assignedBy: person,
-  incident: {
-    select: {
-      id: true,
-      number: true,
-      title: true,
-      status: true,
-      estateId: true,
-      buildingId: true,
-      estate: { select: { name: true } },
-      building: { select: { name: true } },
-    },
-  },
-  report: {
-    select: {
-      id: true,
-      number: true,
-      category: true,
-      status: true,
-      estateId: true,
-      buildingId: true,
-      unitId: true,
-      estate: { select: { name: true } },
-      building: { select: { name: true } },
-      unit: { select: { label: true } },
-    },
-  },
-};
-
-/** ASSIGNED, IN_PROGRESS, AWAITING_CONFIRMATION or REASSIGNED, from the job's timestamps. */
-export function assignmentState(a) {
-  if (!a.isActive) return 'REASSIGNED';
-  if (a.completedAt) return 'AWAITING_CONFIRMATION';
-  if (a.startedAt) return 'IN_PROGRESS';
-  return 'ASSIGNED';
+/** Actions only apply to the current job, not one replaced by a reassignment. */
+function assertActive(job) {
+  if (!job.isActive) throw wrongState('This job was reassigned to someone else');
 }
 
-function target(a) {
-  if (a.incident) {
-    const i = a.incident;
-    return {
-      kind: 'INCIDENT',
-      id: i.id,
-      reference: formatIncidentRef(i.number),
-      title: i.title,
-      status: i.status,
-      location: {
-        estateId: i.estateId,
-        estateName: i.estate.name,
-        buildingId: i.buildingId,
-        buildingName: i.building?.name ?? null,
-        unitId: null,
-        unitLabel: null,
-      },
-    };
+/** A job the user may see: technicians their own, managers and admins by estate. */
+async function findVisibleJob(user, assignmentId) {
+  const job = await loadJob(assignmentId);
+  if (!job) throw notFound();
+  const visible =
+    user.role === 'TECHNICIAN'
+      ? job.technicianId === user.id
+      : await canSeeEstate(user, jobEstateId(job));
+  if (!visible) throw notFound();
+  return job;
+}
+
+/** Tells the rest of the app (notifications, live updates, status board) about a change. */
+function announce(job, action) {
+  const estateId = jobEstateId(job);
+  eventBus.emit(action === 'created' ? EVENTS.ASSIGNMENT_CREATED : EVENTS.ASSIGNMENT_UPDATED, {
+    assignmentId: job.id,
+    estateId,
+    technicianId: job.technicianId,
+    action,
+  });
+  if (job.incidentId) {
+    eventBus.emit(EVENTS.INCIDENT_UPDATED, {
+      incidentId: job.incidentId,
+      estateId,
+      created: false,
+      typeChange: null,
+      mergedIncidentIds: [],
+    });
   }
-  const r = a.report;
-  return {
-    kind: 'REPORT',
-    id: r.id,
-    reference: formatReportRef(r.number),
-    title: `${categoryLabel(r.category)} — ${r.building.name}${r.unit ? `, Flat ${r.unit.label}` : ''}`,
-    status: r.status,
-    location: {
-      estateId: r.estateId,
-      estateName: r.estate.name,
-      buildingId: r.buildingId,
-      buildingName: r.building.name,
-      unitId: r.unitId,
-      unitLabel: r.unit?.label ?? null,
-    },
-  };
+}
+
+/** Moves the job's incident or report one step, if it is at `from`. */
+async function moveTarget(tx, job, from, to, by) {
+  if (job.incidentId) {
+    const incident = await tx.incident.findUnique({ where: { id: job.incidentId } });
+    if (incident.status === from) await moveIncidentStatus(tx, incident, to, by);
+  } else {
+    const report = await tx.report.findUnique({ where: { id: job.reportId } });
+    if (report.status === from) await moveReportStatus(tx, report, to, by);
+  }
 }
 
 /**
- * The Assignment shape of the API.
- * @param {object} a an assignment loaded with assignmentInclude
+ * Compare-and-set on the job: only succeeds if it is still in the expected state.
+ * @returns {Promise<void>}
  */
-export function toAssignmentResponse(a) {
-  return {
-    id: a.id,
-    state: assignmentState(a),
-    target: target(a),
-    technician: a.technician,
-    assignedBy: a.assignedBy,
-    note: a.note,
-    isActive: a.isActive,
-    assignedAt: a.assignedAt,
-    startedAt: a.startedAt,
-    completedAt: a.completedAt,
-    workDone: a.workDone,
-    confirmedAt: null,
-    confirmedBy: null,
-    sentBackReason: null,
+async function updateJobIf(tx, id, where, data, message) {
+  const { count } = await tx.assignment.updateMany({
+    where: { id, isActive: true, ...where },
+    data,
+  });
+  if (count === 0) throw wrongState(message);
+}
+
+const respond = async (id) => toAssignmentResponse(await loadJob(id));
+
+/**
+ * A job as Assignment, for live updates. No access check: callers filter by user and estate.
+ * @param {string} assignmentId
+ */
+export async function getAssignmentForEvent(assignmentId) {
+  const job = await loadJob(assignmentId);
+  return job && toAssignmentResponse(job);
+}
+
+/**
+ * Assigns a technician to an incident or a single report (exactly one). The target moves to
+ * ASSIGNED; an existing active job is closed (reassignment, with an optional reason) and its
+ * technician is told.
+ * @param {{ id: string, role: string }} user manager or admin
+ * @param {{ incidentId?: string, reportId?: string, technicianId: string, note?: string,
+ *   reassignReason?: string }} body
+ * @throws {AppError} 404 NOT_FOUND, 409 REPORT_MANAGED_BY_INCIDENT, INVALID_STATUS_TRANSITION,
+ *   TECHNICIAN_NOT_IN_ESTATE, TARGET_ALREADY_ASSIGNED
+ */
+export async function createAssignment(
+  user,
+  { incidentId, reportId, technicianId, note, reassignReason },
+) {
+  const kind = incidentId ? 'Incident' : 'Report';
+  const target = incidentId
+    ? await prisma.incident.findUnique({ where: { id: incidentId } })
+    : await prisma.report.findUnique({
+        where: { id: reportId },
+        include: { incident: { select: { number: true } } },
+      });
+  if (!target || !(await canSeeEstate(user, target.estateId))) throw notFound(kind);
+  if (reportId && target.incidentId) {
+    throw new AppError(
+      409,
+      'REPORT_MANAGED_BY_INCIDENT',
+      `This report is part of ${formatIncidentRef(target.incident.number)}; assign the incident instead`,
+    );
+  }
+  if (target.status === 'RESOLVED') {
+    throw new AppError(
+      409,
+      'INVALID_STATUS_TRANSITION',
+      `This ${kind.toLowerCase()} is already resolved`,
+    );
+  }
+  const technician = await prisma.user.findFirst({
+    where: {
+      id: technicianId,
+      role: 'TECHNICIAN',
+      isActive: true,
+      estateRoles: { some: { estateId: target.estateId } },
+    },
+    select: { id: true, fullName: true },
+  });
+  if (!technician) {
+    throw new AppError(
+      409,
+      'TECHNICIAN_NOT_IN_ESTATE',
+      'Choose an active technician linked to this estate',
+    );
+  }
+
+  const key = incidentId ? { incidentId } : { reportId };
+  const alreadyAssigned = () =>
+    new AppError(
+      409,
+      'TARGET_ALREADY_ASSIGNED',
+      `This ${kind.toLowerCase()} already has this technician`,
+    );
+  let job;
+  let replaced = null;
+  try {
+    job = await prisma.$transaction(async (tx) => {
+      const current = await tx.assignment.findFirst({ where: { ...key, isActive: true } });
+      if (current?.technicianId === technicianId) throw alreadyAssigned();
+      if (current) {
+        replaced = await tx.assignment.update({
+          where: { id: current.id },
+          data: { isActive: false, reassignedAt: new Date(), reassignedReason: reassignReason },
+        });
+      }
+      const created = await tx.assignment.create({
+        data: { ...key, technicianId, assignedById: user.id, note },
+      });
+      await moveTarget(tx, created, 'REPORTED', 'ASSIGNED', {
+        userId: user.id,
+        note: `Assigned to ${technician.fullName}`,
+      });
+      return created;
+    });
+  } catch (err) {
+    // Two managers assigning at the same moment: the partial unique index lets only one win.
+    if (err.code === 'P2002') {
+      throw new AppError(
+        409,
+        'TARGET_ALREADY_ASSIGNED',
+        `This ${kind.toLowerCase()} was just assigned`,
+      );
+    }
+    throw err;
+  }
+  const full = await loadJob(job.id);
+  if (replaced) announce(await loadJob(replaced.id), 'reassigned');
+  announce(full, 'created');
+  return toAssignmentResponse(full);
+}
+
+/**
+ * The assigned technician starts work: the target moves to IN_PROGRESS.
+ * @param {{ id: string, role: string }} user
+ * @param {string} assignmentId
+ * @param {{ note?: string }} body
+ */
+export async function startAssignment(user, assignmentId, { note } = {}) {
+  const job = await findVisibleJob(user, assignmentId);
+  if (job.technicianId !== user.id) throw notYours();
+  assertActive(job);
+  await prisma.$transaction(async (tx) => {
+    await updateJobIf(
+      tx,
+      job.id,
+      { startedAt: null },
+      { startedAt: new Date() },
+      'This job has already been started',
+    );
+    await moveTarget(tx, job, 'ASSIGNED', 'IN_PROGRESS', {
+      userId: user.id,
+      note: note ? `Started: ${note}` : 'Work started',
+    });
+  });
+  announce(job, 'started');
+  return respond(job.id);
+}
+
+/**
+ * The assigned technician says the work is done. The job waits for a manager; the target stays
+ * IN_PROGRESS (residents still see "In progress").
+ * @param {{ id: string, role: string }} user
+ * @param {string} assignmentId
+ * @param {{ workDone: string }} body
+ */
+export async function completeAssignment(user, assignmentId, { workDone }) {
+  const job = await findVisibleJob(user, assignmentId);
+  if (job.technicianId !== user.id) throw notYours();
+  assertActive(job);
+  await updateJobIf(
+    prisma,
+    job.id,
+    { startedAt: { not: null }, completedAt: null, confirmedAt: null },
+    { completedAt: new Date(), workDone },
+    job.startedAt ? 'This job is already waiting for confirmation' : 'Start the job first',
+  );
+  announce(job, 'completed');
+  return respond(job.id);
+}
+
+/**
+ * A manager confirms the fix: the job is CONFIRMED and the target (and an incident's reports)
+ * becomes RESOLVED, which residents see.
+ * @param {{ id: string, role: string }} user manager or admin
+ * @param {string} assignmentId
+ */
+export async function confirmAssignment(user, assignmentId) {
+  const job = await findVisibleJob(user, assignmentId);
+  assertActive(job);
+  await prisma.$transaction(async (tx) => {
+    await updateJobIf(
+      tx,
+      job.id,
+      { completedAt: { not: null }, confirmedAt: null },
+      { confirmedAt: new Date(), confirmedById: user.id },
+      'Only a job marked as done can be confirmed',
+    );
+    const by = { userId: user.id, note: `Fix confirmed (done by ${job.technician.fullName})` };
+    await moveTarget(tx, job, 'ASSIGNED', 'IN_PROGRESS', { userId: user.id });
+    await moveTarget(tx, job, 'IN_PROGRESS', 'RESOLVED', by);
+  });
+  announce(job, 'confirmed');
+  return respond(job.id);
+}
+
+/**
+ * A manager sends the job back to the technician with a reason. The job is IN_PROGRESS again.
+ * @param {{ id: string, role: string }} user manager or admin
+ * @param {string} assignmentId
+ * @param {{ reason: string }} body
+ */
+export async function sendBackAssignment(user, assignmentId, { reason }) {
+  const job = await findVisibleJob(user, assignmentId);
+  assertActive(job);
+  await updateJobIf(
+    prisma,
+    job.id,
+    { completedAt: { not: null }, confirmedAt: null },
+    { completedAt: null, sentBackReason: reason, sentBackAt: new Date() },
+    'Only a job marked as done can be sent back',
+  );
+  announce(job, 'sent-back');
+  return respond(job.id);
+}
+
+/**
+ * Job details (technicians only their own).
+ * @param {{ id: string, role: string }} user
+ * @param {string} assignmentId
+ */
+export async function getAssignment(user, assignmentId) {
+  return toAssignmentResponse(await findVisibleJob(user, assignmentId));
+}
+
+async function page(where, query) {
+  const [rows, total] = await prisma.$transaction([
+    prisma.assignment.findMany({
+      where,
+      include: assignmentInclude,
+      orderBy: { assignedAt: 'desc' },
+      ...toSkipTake(query),
+    }),
+    prisma.assignment.count({ where }),
+  ]);
+  return { data: rows.map(toAssignmentResponse), meta: toPageMeta(query, total) };
+}
+
+/**
+ * Jobs in the estates the user may see (managers, admins).
+ * @param {{ id: string, role: string }} user
+ * @param {{ estateId?: string, technicianId?: string, state?: string, page: number, pageSize: number }} query
+ */
+export async function listAssignments(user, query) {
+  const scope = await estateFilter(user, query.estateId);
+  const where = {
+    AND: [
+      scope.estateId
+        ? {
+            OR: [
+              { incident: { estateId: scope.estateId } },
+              { report: { estateId: scope.estateId } },
+            ],
+          }
+        : {},
+      query.technicianId ? { technicianId: query.technicianId } : {},
+      stateFilter(query.state),
+    ],
   };
+  return page(where, query);
+}
+
+/**
+ * The technician's own jobs. By default the ones still open: not started, in progress or
+ * waiting for the manager.
+ * @param {{ id: string }} user
+ * @param {{ state?: string, page: number, pageSize: number }} query
+ */
+export async function listMyAssignments(user, query) {
+  const filter = query.state ? stateFilter(query.state) : { isActive: true, confirmedAt: null };
+  return page({ technicianId: user.id, ...filter }, query);
 }

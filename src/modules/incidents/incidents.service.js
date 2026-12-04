@@ -7,7 +7,7 @@ import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
 import { formatIncidentRef } from '../../lib/references.js';
 import { assertTransition } from '../../lib/statusMachine.js';
 import { EVENTS, eventBus } from '../../events/eventBus.js';
-import { assignmentInclude, toAssignmentResponse } from '../assignments/assignments.service.js';
+import { assignmentInclude, toAssignmentResponse } from '../assignments/assignments.format.js';
 import { canSeeEstate, estateFilter, getEstateSettings } from '../properties/properties.service.js';
 import { reportSummaryInclude, toReportSummary } from '../reports/reports.service.js';
 import {
@@ -379,6 +379,58 @@ export async function overrideType(user, incidentId, { type }) {
 }
 
 /**
+ * Moves an incident one step (compare-and-set, so two people can't both move it) and its reports
+ * with it, writing history for each. RESOLVED sets resolvedAt. Run inside a transaction.
+ * @param {import('@prisma/client').Prisma.TransactionClient} tx
+ * @param {{ id: string, number: number, status: string }} incident as read before the move
+ * @param {string} status
+ * @param {{ userId: string, note?: string }} by
+ * @throws {AppError} 409 INVALID_STATUS_TRANSITION
+ */
+export async function moveIncidentStatus(tx, incident, status, { userId, note }) {
+  assertTransition(incident.status, status);
+  const resolvedAt = status === 'RESOLVED' ? new Date() : null;
+  const { count } = await tx.incident.updateMany({
+    where: { id: incident.id, status: incident.status },
+    data: { status, resolvedAt },
+  });
+  if (count === 0) {
+    throw new AppError(
+      409,
+      'INVALID_STATUS_TRANSITION',
+      'The status just changed; reload and try again',
+    );
+  }
+  await tx.statusHistory.create({
+    data: {
+      incidentId: incident.id,
+      fromStatus: incident.status,
+      toStatus: status,
+      changedById: userId,
+      note,
+    },
+  });
+  const reports = await tx.report.findMany({
+    where: { incidentId: incident.id, status: { not: status } },
+    select: { id: true, status: true },
+  });
+  if (reports.length === 0) return;
+  await tx.report.updateMany({
+    where: { id: { in: reports.map((r) => r.id) } },
+    data: { status, resolvedAt },
+  });
+  await tx.statusHistory.createMany({
+    data: reports.map((r) => ({
+      reportId: r.id,
+      fromStatus: r.status,
+      toStatus: status,
+      changedById: userId,
+      note: `Via ${formatIncidentRef(incident.number)}`,
+    })),
+  });
+}
+
+/**
  * Moves an incident one step along REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED. Its reports
  * follow, each with a history entry; RESOLVED also sets resolvedAt on all of them.
  * @param {{ id: string, role: string }} user
@@ -389,50 +441,9 @@ export async function overrideType(user, incidentId, { type }) {
 export async function updateStatus(user, incidentId, { status, note }) {
   const incident = await findVisible(user, incidentId);
   assertTransition(incident.status, status);
-  const now = new Date();
-  const resolvedAt = status === 'RESOLVED' ? now : null;
-
-  await prisma.$transaction(async (tx) => {
-    // Compare-and-set: two managers clicking at once can't both move it.
-    const { count } = await tx.incident.updateMany({
-      where: { id: incidentId, status: incident.status },
-      data: { status, resolvedAt },
-    });
-    if (count === 0) {
-      throw new AppError(
-        409,
-        'INVALID_STATUS_TRANSITION',
-        'The status just changed; reload and try again',
-      );
-    }
-    await tx.statusHistory.create({
-      data: {
-        incidentId,
-        fromStatus: incident.status,
-        toStatus: status,
-        changedById: user.id,
-        note,
-      },
-    });
-    const reports = await tx.report.findMany({
-      where: { incidentId, status: { not: status } },
-      select: { id: true, status: true },
-    });
-    if (reports.length === 0) return;
-    await tx.report.updateMany({
-      where: { id: { in: reports.map((r) => r.id) } },
-      data: { status, resolvedAt },
-    });
-    await tx.statusHistory.createMany({
-      data: reports.map((r) => ({
-        reportId: r.id,
-        fromStatus: r.status,
-        toStatus: status,
-        changedById: user.id,
-        note: `Via ${formatIncidentRef(incident.number)}`,
-      })),
-    });
-  });
+  await prisma.$transaction((tx) =>
+    moveIncidentStatus(tx, incident, status, { userId: user.id, note }),
+  );
   announce(incident);
   return getIncident(user, incidentId);
 }

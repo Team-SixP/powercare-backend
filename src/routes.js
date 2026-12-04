@@ -5,6 +5,8 @@ import { authRouter } from './modules/auth/auth.routes.js';
 import { publicRouter } from './modules/public/public.routes.js';
 import { usersRouter } from './modules/users/users.routes.js';
 import { incidentsRouter } from './modules/incidents/incidents.routes.js';
+import { assignmentsRouter } from './modules/assignments/assignments.routes.js';
+import { estatesRouter } from './modules/properties/properties.routes.js';
 import { eventsRouter, notificationsRouter } from './modules/notifications/notifications.routes.js';
 
 export const apiRouter = Router();
@@ -14,5 +16,7 @@ apiRouter.use('/auth', authRouter);
 apiRouter.use('/public', publicRouter);
 apiRouter.use('/users', usersRouter);
 apiRouter.use('/incidents', incidentsRouter);
+apiRouter.use('/assignments', assignmentsRouter);
+apiRouter.use('/estates', estatesRouter);
 apiRouter.use('/notifications', notificationsRouter);
 apiRouter.use('/events', eventsRouter);

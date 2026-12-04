@@ -165,6 +165,88 @@ export async function notifyAiDanger(result) {
   });
 }
 
+/** Loads a job with what its notifications need. */
+const loadJob = (assignmentId) =>
+  prisma.assignment.findUnique({
+    where: { id: assignmentId },
+    include: {
+      technician: { select: { fullName: true } },
+      incident: { select: { number: true, title: true, estateId: true } },
+      report: {
+        select: {
+          number: true,
+          category: true,
+          estateId: true,
+          building: { select: { name: true } },
+          unit: { select: { label: true } },
+        },
+      },
+    },
+  });
+
+const jobLabel = (job) =>
+  job.incident
+    ? `${formatIncidentRef(job.incident.number)} · ${job.incident.title}`
+    : `${formatReportRef(job.report.number)} · ${categoryLabel(job.report.category)}, ${place(job.report)}`;
+const shorten = (text, max = 140) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+/**
+ * Job changes: the technician hears about new, confirmed, sent-back and reassigned jobs; the estate's
+ * managers hear when a job is marked done and needs confirming.
+ * @param {{ assignmentId: string, estateId: string, technicianId: string,
+ *   action: 'created'|'started'|'completed'|'confirmed'|'sent-back'|'reassigned' }} event
+ */
+export async function notifyJobChange({ assignmentId, estateId, technicianId, action }) {
+  if (action === 'started') return [];
+  const job = await loadJob(assignmentId);
+  if (!job) return [];
+  const label = jobLabel(job);
+  const data = {
+    assignmentId,
+    ...(job.incidentId && { incidentId: job.incidentId }),
+    ...(job.reportId && { reportId: job.reportId }),
+  };
+  switch (action) {
+    case 'created':
+      return notifyUsers([technicianId], {
+        type: 'ASSIGNMENT',
+        title: 'New job assigned to you',
+        body: job.note ? `${label} · Note: ${shorten(job.note)}` : label,
+        data,
+      });
+    case 'completed':
+      return notifyEstate(estateId, {
+        type: 'JOB_COMPLETED',
+        title: `Please confirm: ${job.technician.fullName} finished a job`,
+        body: `${label} · ${shorten(job.workDone ?? '')}`,
+        data,
+      });
+    case 'confirmed':
+      return notifyUsers([technicianId], {
+        type: 'STATUS_CHANGE',
+        title: 'Job confirmed and resolved',
+        body: label,
+        data,
+      });
+    case 'reassigned':
+      return notifyUsers([technicianId], {
+        type: 'JOB_REASSIGNED',
+        title: 'Job reassigned: you no longer need to work on it',
+        body: job.reassignedReason ? `${label} · Reason: ${shorten(job.reassignedReason)}` : label,
+        data,
+      });
+    case 'sent-back':
+      return notifyUsers([technicianId], {
+        type: 'JOB_SENT_BACK',
+        title: 'Job sent back to you',
+        body: `${label} · ${shorten(job.sentBackReason ?? '')}`,
+        data,
+      });
+    default:
+      return [];
+  }
+}
+
 // ───────────────────────────── Staff endpoints ─────────────────────────────
 
 /** The Notification shape of the API. */
