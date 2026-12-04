@@ -1,5 +1,49 @@
 // properties service: estates, buildings, units and their detection settings.
 import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+
+const forbidden = () => new AppError(403, 'FORBIDDEN', 'You do not have access to this estate');
+
+/**
+ * Estates a staff member may see: null means all (admins), otherwise the estates they are
+ * linked to through EstateStaff.
+ * @param {{ id: string, role: string }} user
+ * @returns {Promise<string[] | null>}
+ */
+export async function getVisibleEstateIds(user) {
+  if (user.role === 'ADMIN') return null;
+  const links = await prisma.estateStaff.findMany({
+    where: { userId: user.id },
+    select: { estateId: true },
+  });
+  return links.map((l) => l.estateId);
+}
+
+/**
+ * Prisma filter on estateId for what the user may see, optionally narrowed to one estate.
+ * @param {{ id: string, role: string }} user
+ * @param {string} [estateId] from the query string
+ * @returns {Promise<{ estateId?: string | { in: string[] } }>}
+ * @throws {AppError} 403 FORBIDDEN when estateId is given but not visible
+ */
+export async function estateFilter(user, estateId) {
+  const visible = await getVisibleEstateIds(user);
+  if (estateId) {
+    if (visible && !visible.includes(estateId)) throw forbidden();
+    return { estateId };
+  }
+  return visible ? { estateId: { in: visible } } : {};
+}
+
+/**
+ * True when the user may see items of this estate.
+ * @param {{ id: string, role: string }} user
+ * @param {string} estateId
+ */
+export async function canSeeEstate(user, estateId) {
+  const visible = await getVisibleEstateIds(user);
+  return visible === null || visible.includes(estateId);
+}
 
 /**
  * Detection settings for an estate. A missing row is created with the defaults from the

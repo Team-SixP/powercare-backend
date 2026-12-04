@@ -35,5 +35,5 @@ export function incidentTitle(type, { category, buildingName, unitLabel, estateN
   if (type === 'UNIT_FAULT' && unitLabel) {
     return `${categoryLabel(category)} — ${buildingName}, Flat ${unitLabel}`;
   }
-  return `Power outage — ${buildingName}`;
+  return `Power outage — ${buildingName ?? estateName}`;
 }

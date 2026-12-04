@@ -65,3 +65,36 @@ export async function checkRecurrence(reportId) {
     }, TX_OPTIONS),
   );
 }
+
+/** The RecurrenceAlert shape of the API (alert loaded with unit.building and acknowledgedBy). */
+export function toRecurrenceAlert(a) {
+  return {
+    id: a.id,
+    unit: { id: a.unit.id, label: a.unit.label, buildingName: a.unit.building.name },
+    category: a.category,
+    occurrenceCount: a.occurrenceCount,
+    threshold: a.threshold,
+    windowDays: a.windowDays,
+    firstOccurrenceAt: a.firstOccurrenceAt,
+    lastOccurrenceAt: a.lastOccurrenceAt,
+    status: a.status,
+    acknowledgedBy: a.acknowledgedBy,
+    acknowledgedAt: a.acknowledgedAt,
+    createdAt: a.createdAt,
+  };
+}
+
+/**
+ * An alert as RecurrenceAlert, for live updates. No access check: callers filter by estate.
+ * @param {string} alertId
+ */
+export async function getRecurrenceAlert(alertId) {
+  const a = await prisma.recurrenceAlert.findUnique({
+    where: { id: alertId },
+    include: {
+      unit: { include: { building: { select: { name: true } } } },
+      acknowledgedBy: { select: { id: true, fullName: true } },
+    },
+  });
+  return a && toRecurrenceAlert(a);
+}

@@ -1,1 +1,15 @@
-// notifications schemas: Zod schemas for the body, params and query of in-app notifications and the SSE streams for alerts and the status board.
+// notifications schemas: Zod schemas for notifications and the live-update stream.
+import { z } from 'zod';
+import { pageQuery } from '../../lib/pagination.js';
+
+export const listNotificationsQuery = z.object({
+  unread: z
+    .enum(['true', 'false'])
+    .transform((v) => v === 'true')
+    .optional(),
+  ...pageQuery,
+});
+
+export const notificationIdParams = z.object({ notificationId: z.uuid('must be a valid id') });
+
+export const eventsQuery = z.object({ estateId: z.uuid().optional() });

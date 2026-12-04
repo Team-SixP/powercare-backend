@@ -1,6 +1,8 @@
-// notifications service: in-app notifications for staff. Listing, read state and the SSE streams
-// come with the notification endpoints.
+// notifications service: in-app notifications for staff: creating them (event handlers),
+// listing them and marking them read.
 import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
 import { FAULT_CATEGORIES } from '../../lib/choices.js';
 import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
 import { EVENTS, eventBus } from '../../events/eventBus.js';
@@ -160,5 +162,60 @@ export async function notifyAiDanger(result) {
     title: `AI flagged possible danger: ${place(r)}`,
     body: `${formatReportRef(r.number)} · AI suggests ${result.suggestedSeverity} (${Math.round((result.confidence ?? 0) * 100)}%)${signs}. Please check.`,
     data: { reportId: r.id },
+  });
+}
+
+// ───────────────────────────── Staff endpoints ─────────────────────────────
+
+/** The Notification shape of the API. */
+export const toNotificationResponse = (n) => ({
+  id: n.id,
+  type: n.type,
+  title: n.title,
+  body: n.body,
+  data: n.data ?? {},
+  readAt: n.readAt,
+  createdAt: n.createdAt,
+});
+
+/**
+ * The user's notifications, newest first, with the unread count for the badge.
+ * @param {string} userId
+ * @param {{ unread?: boolean, page: number, pageSize: number }} query
+ */
+export async function listNotifications(userId, query) {
+  const where = { userId, ...(query.unread && { readAt: null }) };
+  const [rows, total, unreadCount] = await prisma.$transaction([
+    prisma.notification.findMany({ where, orderBy: { createdAt: 'desc' }, ...toSkipTake(query) }),
+    prisma.notification.count({ where }),
+    prisma.notification.count({ where: { userId, readAt: null } }),
+  ]);
+  return {
+    data: rows.map(toNotificationResponse),
+    meta: { ...toPageMeta(query, total), unreadCount },
+  };
+}
+
+/**
+ * Marks one of the user's notifications as read (already read is fine).
+ * @param {string} userId
+ * @param {string} notificationId
+ * @throws {AppError} 404 NOT_FOUND when it doesn't exist or belongs to someone else
+ */
+export async function markRead(userId, notificationId) {
+  const { count } = await prisma.notification.updateMany({
+    where: { id: notificationId, userId, readAt: null },
+    data: { readAt: new Date() },
+  });
+  if (count > 0) return;
+  const exists = await prisma.notification.count({ where: { id: notificationId, userId } });
+  if (!exists) throw new AppError(404, 'NOT_FOUND', 'Notification not found');
+}
+
+/** @param {string} userId */
+export async function markAllRead(userId) {
+  await prisma.notification.updateMany({
+    where: { userId, readAt: null },
+    data: { readAt: new Date() },
   });
 }
