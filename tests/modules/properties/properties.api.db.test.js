@@ -48,6 +48,9 @@ describeDb('estates, buildings and flats', () => {
     tech = await createStaff('TECHNICIAN', fixture.estate.id);
     otherManager = await createStaff('MANAGER', other.estate.id);
   });
+  // The first PNG encoding under Jest's module loader is slow (seconds, much more when every
+  // suite runs at once); do it here, with room to spare, so the QR test only measures our code.
+  beforeAll(() => QRCode.toBuffer('warm-up', { type: 'png', width: 600 }), 120_000);
   afterAll(async () => {
     if (created) await cleanup(created.id);
     await cleanup(other.estate.id);
@@ -231,7 +234,6 @@ describeDb('estates, buildings and flats', () => {
     expect((await call('get', `/units/${unit.id}/qr?format=gif`, manager)).status).toBe(400);
     expect((await call('get', `/units/${unit.id}/qr`, otherManager)).status).toBe(404);
     expect(reportUrlFor('abc', null)).toBeNull();
-    // PNG encoding is slow on its first run under Jest's module loader (fast in Node).
   }, 30_000);
 
   it("shows a flat's maintenance history, including incident jobs", async () => {
