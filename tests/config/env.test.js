@@ -3,6 +3,13 @@ import { describe, it, expect } from '@jest/globals';
 import { env } from '../../src/config/env.js';
 
 /** Loads env.js in a fresh Node process with extra variables; returns its exit code and output. */
+const cloudflare = {
+  TRIAGE_PROVIDER: 'cloudflare',
+  CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
+  CLOUDFLARE_AI_TOKEN: 'test-token',
+  TRIAGE_URL: '',
+};
+
 function loadEnvWith(extra) {
   const run = spawnSync(process.execPath, ['-e', "import('./src/config/env.js')"], {
     env: { ...process.env, NODE_ENV: 'test', ...extra },
@@ -29,19 +36,43 @@ describe('env', () => {
       /CLOUDFLARE_AI_TOKEN: is required when TRIAGE_PROVIDER=cloudflare/,
     );
 
-    // Cloudflare doesn't need the contract service settings.
-    const cloudflare = {
-      TRIAGE_PROVIDER: 'cloudflare',
-      CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
-      CLOUDFLARE_AI_TOKEN: 'test-token',
-      TRIAGE_URL: '',
-    };
-    expect(loadEnvWith(cloudflare).status).toBe(0);
+    const httpWithoutUrl = loadEnvWith({ TRIAGE_PROVIDER: 'http', TRIAGE_URL: '' });
+    expect(httpWithoutUrl.output).toMatch(/TRIAGE_URL: is required when TRIAGE_PROVIDER=http/);
+
     expect(loadEnvWith({ ...cloudflare, CLOUDFLARE_ACCOUNT_ID: 'my-account' }).output).toMatch(
       /CLOUDFLARE_ACCOUNT_ID: must be the 32-character account id/,
     );
+  });
 
-    const httpWithoutUrl = loadEnvWith({ TRIAGE_PROVIDER: 'http', TRIAGE_URL: '' });
-    expect(httpWithoutUrl.output).toMatch(/TRIAGE_URL: is required when TRIAGE_PROVIDER=http/);
+  it('lists a missing provider setting together with every other problem', () => {
+    const res = loadEnvWith({
+      TRIAGE_PROVIDER: 'cloudflare',
+      CLOUDFLARE_ACCOUNT_ID: 'a'.repeat(32),
+      CLOUDFLARE_AI_TOKEN: '',
+      BREVO_API_KEY: '',
+    });
+
+    expect(res.status).toBe(1);
+    expect(res.output).toMatch(/BREVO_API_KEY: must not be empty/);
+    expect(res.output).toMatch(/CLOUDFLARE_AI_TOKEN: is required when TRIAGE_PROVIDER=cloudflare/);
+  });
+
+  it('uses provider defaults for the timeout and model, and treats empty values as unset', () => {
+    const show =
+      "import('./src/config/env.js').then(({ env }) => console.log(JSON.stringify([env.TRIAGE_TIMEOUT_MS, env.CLOUDFLARE_AI_MODEL])))";
+    const read = (extra) =>
+      JSON.parse(
+        spawnSync(process.execPath, ['-e', show], {
+          env: { ...process.env, NODE_ENV: 'test', ...extra },
+          encoding: 'utf8',
+        }).stdout,
+      );
+
+    const base = { ...cloudflare, TRIAGE_TIMEOUT_MS: '', CLOUDFLARE_AI_MODEL: '' };
+    expect(read(base)).toEqual([10000, '@cf/meta/llama-4-scout-17b-16e-instruct']);
+    expect(read({ ...base, TRIAGE_TIMEOUT_MS: '7000' })[0]).toBe(7000);
+    expect(
+      read({ TRIAGE_PROVIDER: 'http', TRIAGE_TIMEOUT_MS: '', CLOUDFLARE_AI_MODEL: '' }),
+    ).toEqual([5000, '@cf/meta/llama-4-scout-17b-16e-instruct']);
   });
 });
