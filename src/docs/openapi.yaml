@@ -1,137 +1,232 @@
 openapi: 3.0.3
 info:
   title: PowerCare NG API
-  version: 0.2.0
+  version: 0.3.0
   description: |
-    Electrical fault reporting for Nigerian estates. **Know the fault. Spot the danger. Prevent the repeat.**
+    The API behind PowerCare NG. Residents report electrical faults by scanning a QR code, and
+    staff work through them as incidents and technician jobs.
 
-    This document is the contract between the backend and the frontend. Endpoints marked
-    **Later** are planned but not part of the MVP.
+    **Trying it here:** call `POST /auth/login` under **Auth** with a staff account. The access token is
+    applied to every other call on this page automatically, so you don't need the Authorize button.
+    Use the filter box to jump to an endpoint.
 
-    ## Conventions
-    - All routes live under `/api/v1`. Public (no-login) QR routes are under `/api/v1/public`.
-    - Success: `{ "data": ... }`, or `{ "data": [...], "meta": { page, pageSize, total, totalPages } }` for lists.
-      Lists accept `?page=1&pageSize=20` (max 100).
-    - Errors: `{ "error": { "code", "message", "details"? } }`. Use `code` in the frontend, not `message`.
-    - IDs are UUIDs. Dates are ISO 8601 in UTC. Every response has an `X-Request-Id` header.
-    - Public references: reports `PCN-000123`, incidents `INC-000045`.
-
-    ## Authentication
-    1. `POST /auth/login` returns an **access token** (15 min) in the body and sets the **refresh token**
-       as an `HttpOnly` cookie (`pc_refresh`, `Path=/api/v1`, `Secure`, `SameSite=None`, 7 days).
-    2. Send `Authorization: Bearer <accessToken>` on every call. Keep the access token in memory only.
-    3. When a call returns `401 TOKEN_EXPIRED`, call `POST /auth/refresh` to get a new access token
-       (the cookie rotates), then retry once.
-    4. The browser must send cookies: Axios `withCredentials: true`, `EventSource(url, { withCredentials: true })`.
-    5. Locally (`NODE_ENV=development`) the cookie is `SameSite=Lax` without `Secure`, so it works over http://localhost.
-    6. Login is limited to 10 failed attempts per IP per 15 minutes (`429 RATE_LIMITED`).
-
-    ## Staff onboarding (account activation)
-    1. An admin creates the account with `POST /users` (no password). The person receives a
-       **6-digit code** by email (valid 15 minutes).
-    2. On the activation (OTP) screen they enter their email and the code: `POST /auth/verify-email`
-       returns a `setupToken` (valid 15 minutes).
-    3. They choose a password: `POST /auth/set-password` logs them in, exactly like `/auth/login`.
-    4. Until then, `/auth/login` answers `401 INVALID_CREDENTIALS`, the same as a wrong password, so
-       login doesn't reveal which emails are staff accounts. Put a permanent "New staff? Activate your
-       account" link on the login screen to the activation screen.
-       "Resend code" calls `POST /auth/resend-code` (at most once a minute).
-
-    ## Frontend pages linked from the emails
-    Activation and reset emails contain a button to the frontend, with the email filled in (never the code):
-    - `{APP_URL}/activate?email=…`: activation OTP screen (`/auth/verify-email` then `/auth/set-password`)
-    - `{APP_URL}/reset-password?email=…`: reset OTP screen (`/auth/verify-reset-code` then `/auth/reset-password`)
-
-    Read `email` from the query string to fill in the form.
-
-    ## Forgot password
-    1. "Forgot password?" → `POST /auth/forgot-password` with the email (always `204`). A 6-digit code is
-       emailed. (An account still waiting for activation gets an activation code instead.)
-    2. Same OTP screen: `POST /auth/verify-reset-code` (email + code) returns a `resetToken` (15 minutes).
-    3. `POST /auth/reset-password` (resetToken + new password) logs them in and logs them out everywhere else.
-
-    Residents do **not** log in: they report through a QR code and track with a reference + tracking code.
-
-    ## Roles
-    | Role | Can do |
+    | | |
     | --- | --- |
-    | ADMIN | Everything, on every estate. Creates estates and staff accounts. |
-    | MANAGER | Everything inside the estates they are linked to. |
-    | TECHNICIAN | Sees reports and incidents in their estates, works on their own jobs, confirms severity. |
+    | Production | `https://powercare-api.onrender.com/api/v1` |
+    | Local | `http://localhost:4000/api/v1` |
+    | Raw spec (for code generators, Prism) | `/api/docs.json` |
+    | Success | `{ "data": ... }`, lists add `"meta": { page, pageSize, total, totalPages }` |
+    | Errors | `{ "error": { "code", "message", "details"? } }`: branch on `code`, not `message` |
+    | IDs and dates | UUIDs; ISO 8601 in UTC. Show times in Africa/Lagos. |
+    | References | Reports `PCN-000123`, incidents `INC-000045` |
+    | Lists | `?page=1&pageSize=20` (max 100) |
 
-    Staff only see estates they are linked to (`403 FORBIDDEN` otherwise; `404` for single items).
+    <details>
+    <summary><b>Before you start</b></summary>
 
-    ## What happens after a report is saved
-    The response returns straight away; these run in the background within seconds:
-    - **Grouping:** outage-type reports (`NO_POWER`, `PARTIAL_POWER`, `VOLTAGE_FLUCTUATION`) join an open
-      incident in the same building whose last report is within `groupingWindowMinutes`, or start one.
-      Suggested type: one flat → `UNIT_FAULT`; several flats or a common area → `BUILDING_FAULT`; open,
-      unassigned outages in ≥ `gridOutageMinBuildings` buildings are merged into one `GRID_OUTAGE`
-      (`buildingId: null`). A type set by a manager is never changed. Other faults stay single reports.
-    - **AI triage:** fills `triage` (`PENDING` → `COMPLETED` or `FAILED`). Suggestion only.
-    - **Recurrence:** ≥ `recurrenceThreshold` reports for the same flat and category within
-      `recurrenceWindowDays` open a recurrence alert (one active alert per flat and category).
-    - **Notifications** (to the estate's managers, or the admins if it has none): `DANGER_FLAG` for a
-      dangerous report or one the AI finds worrying, `NEW_REPORT` for a non-outage report,
-      `INCIDENT_CREATED` / `INCIDENT_UPDATED` when an incident starts or grows, `RECURRENCE_ALERT`.
+    - **Send us your frontend URL(s).** The API only accepts browser requests from origins on its
+      allowlist (`CORS_ORIGINS`). Anything else gets `403 CORS_NOT_ALLOWED`. Localhost `5173` and `3000` are allowed for development.
+    - **The frontend needs these routes**, because emails and QR codes link to them:
 
-    ## Status rules
-    `REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED`, one step at a time. Anything else is
-    `409 INVALID_STATUS_TRANSITION`. Creating a job moves the target to ASSIGNED, starting it to
-    IN_PROGRESS. When the technician completes it, the target stays IN_PROGRESS and the job waits
-    for the manager: **confirming** moves the target to RESOLVED, **sending it back** returns the job
-    to the technician. Resolving an incident resolves all its reports.
+      | Route | What it is |
+      | --- | --- |
+      | `/report/:qrToken` | Printed QR codes open this. Resident report form. |
+      | `/activate?email=…` | Activation code screen for new staff. Prefill the email. |
+      | `/reset-password?email=…` | Reset code screen. Prefill the email. |
 
-    ## Closing a job (manager confirmation)
-    1. Technician: `POST /assignments/{id}/complete` with `workDone` → job `AWAITING_CONFIRMATION`,
-       managers are notified (`JOB_COMPLETED`). Residents still see "In progress".
-    2. Manager: `POST /assignments/{id}/confirm` → job `CONFIRMED`, target (and an incident's reports)
-       `RESOLVED`. Residents now see "Resolved".
-    3. Or manager: `POST /assignments/{id}/send-back` with a `reason` → job back to `IN_PROGRESS`,
-       the technician is notified.
+      QR images only work once the backend knows the frontend address (`APP_URL`); until then they
+      return `503 QR_NOT_CONFIGURED`.
+    - **The server sleeps when idle.** It's on Render's free plan, so after about 15 minutes without
+      traffic the first request can take up to a minute. Show a loading state rather than timing out early.
+    - **Rate limits, per IP, per 15 minutes:** 300 requests overall, 20 on the public (QR) routes, 10
+      failed logins. Over the limit you get `429 RATE_LIMITED` with a `Retry-After` header in seconds.
+    - **Mock server:** to build against the contract before an endpoint is ready, run
+      `npx @stoplight/prism-cli mock https://powercare-api.onrender.com/api/docs.json`.
 
-    Jobs waiting for a manager: `GET /assignments?state=AWAITING_CONFIRMATION`.
-    A report that belongs to an incident follows the incident (`409 REPORT_MANAGED_BY_INCIDENT`).
+    </details>
 
-    ## AI suggests, humans decide
-    `isPotentiallyDangerous` comes from instant keyword rules. `triage` is the AI's suggestion and may be
-    `PENDING` or `FAILED`. `confirmedSeverity` is only ever set by a manager or technician.
+    <details>
+    <summary><b>Logging in and staying logged in</b></summary>
 
-    ## Error codes
+    1. `POST /auth/login` returns an **access token** (valid 15 minutes) and sets the **refresh token** as an
+       `HttpOnly` cookie (`pc_refresh`, 7 days). The frontend never reads the cookie.
+    2. Send `Authorization: Bearer <accessToken>` on every call. Keep the token in memory, not in localStorage.
+    3. On `401 TOKEN_EXPIRED`, call `POST /auth/refresh`, then retry the original call once. On page load,
+       call `/auth/refresh` to restore the session; a `401` there means "show the login page".
+    4. Requests must include cookies: `fetch(url, { credentials: 'include' })`, Axios `withCredentials: true`.
+    5. **Only one refresh at a time.** Each refresh replaces the cookie, and using an old one is treated as
+       theft: every session of that user is logged out. Share one in-flight refresh between all requests,
+       and between tabs too, e.g. with `navigator.locks.request('pc-refresh', ...)`.
+    6. `POST /auth/logout` ends the session. Deactivated accounts get `403 ACCOUNT_DISABLED` at login.
+
+    Residents never log in. They report through a QR code and track with a reference plus tracking code.
+
+    </details>
+
+    <details>
+    <summary><b>New staff and forgotten passwords</b></summary>
+
+    **Activation.** An admin creates the account (`POST /users`) without a password, and the person gets
+    a 6-digit code by email (valid 15 minutes).
+    1. Activation screen: email + code → `POST /auth/verify-email` → `setupToken` (15 minutes).
+    2. Choose a password → `POST /auth/set-password`. This logs them in, same response as login.
+    3. "Resend code" → `POST /auth/resend-code` (once a minute).
+
+    Until they activate, login answers `401 INVALID_CREDENTIALS` like a wrong password. Put a permanent
+    "New staff? Activate your account" link on the login page.
+
+    **Forgot password.**
+    1. `POST /auth/forgot-password` with the email. Always `204`, whether or not the account exists.
+    2. Code screen: `POST /auth/verify-reset-code` → `resetToken` (15 minutes).
+    3. `POST /auth/reset-password` logs them in here and out everywhere else.
+
+    Wrong, expired or used codes all give the same `INVALID_CODE`. After 5 wrong tries the code is
+    dead; ask for a new one.
+
+    </details>
+
+    <details>
+    <summary><b>Screens and the calls behind them</b></summary>
+
+    **Resident (no login)**
+    | Screen | Calls |
+    | --- | --- |
+    | QR landing / report form | `GET /public/qr/{qrToken}` for the place, `GET /public/meta` for categories and upload limits |
+    | Submit | `POST /public/reports` (multipart). Show the reference and tracking code; the code is never shown again. If `isPotentiallyDangerous`, show `safetyAdvice` prominently. |
+    | Track my report | `POST /public/reports/track` with reference + tracking code |
+
+    **Manager / admin**
+    | Screen | Calls |
+    | --- | --- |
+    | Dashboard | `GET /analytics/summary?estateId=` |
+    | Status board | `GET /incidents` + live `incident.updated` / `incident.merged` from `/events` |
+    | Reports list and detail | `GET /reports` (filters: status, category, dangerous, building, flat, dates), `GET /reports/{id}` |
+    | Incident detail | `GET /incidents/{id}`, then `PATCH .../type`, `.../status`, `.../severity` |
+    | Assign a technician | `GET /estates/{id}/technicians` (fewest open jobs first), then `POST /assignments` |
+    | Jobs to confirm | `GET /assignments?state=AWAITING_CONFIRMATION`, then `.../confirm` or `.../send-back` |
+    | Repeat faults | `GET /recurrence-alerts`, `PATCH /recurrence-alerts/{id}` |
+    | Estates, buildings, flats | `/estates`, `/estates/{id}/buildings`, `/buildings/{id}/units`, `/units/{id}/history` |
+    | Print QR codes | `GET /units/{id}/qr` or `/buildings/{id}/qr` (PNG, or `?format=svg`) |
+    | Detection settings | `GET` / `PATCH /estates/{id}/settings` |
+    | Staff accounts (admin) | `/users`, `/estates/{id}/staff` |
+    | Notifications bell | `GET /notifications` (includes `unreadCount`), live `notification` events |
+
+    **Technician**
+    | Screen | Calls |
+    | --- | --- |
+    | My jobs | `GET /assignments/mine` |
+    | Job | `GET /assignments/{id}`, `POST .../start`, `POST .../complete` with `workDone` |
+    | Confirm severity | `PATCH /reports/{id}/severity` or `/incidents/{id}/severity` |
+
+    Staff only see estates they're linked to. Admins see all of them. A list filtered by someone
+    else's estate gives `403`; a single item from it gives `404`.
+
+    </details>
+
+    <details>
+    <summary><b>Live updates</b></summary>
+
+    `new EventSource('/api/v1/events?estateId=...', { withCredentials: true })`. It uses the refresh
+    cookie, since EventSource can't send headers. The event list is under **Realtime** below.
+
+    - The server closes each stream after 15 minutes so access gets checked again. EventSource reconnects
+      by itself within 5 seconds.
+    - Missed events are not replayed. When the stream (re)opens, refetch what's on screen.
+    - Listen with `source.addEventListener('incident.updated', ...)`. `onmessage` doesn't fire for named events.
+
+    </details>
+
+    <details>
+    <summary><b>What happens after a report is sent</b></summary>
+
+    The response comes back straight away. These run in the background within a few seconds:
+    - **Grouping:** outage reports (`NO_POWER`, `PARTIAL_POWER`, `VOLTAGE_FLUCTUATION`) join an open
+      incident in the same building reported within `groupingWindowMinutes`, or start one. One flat →
+      `UNIT_FAULT`, several flats or a common area → `BUILDING_FAULT`. Outages in at least
+      `gridOutageMinBuildings` buildings merge into one `GRID_OUTAGE` (`buildingId: null`). A type set by a
+      manager is never changed. Other faults stay single reports.
+    - **Danger check:** keyword rules (sparks, smoke, burning smell, shock, exposed wires…) set
+      `isPotentiallyDangerous` before the response.
+    - **AI triage:** fills `triage`, `PENDING` → `COMPLETED` or `FAILED`. It's only a suggestion and never
+      sets `confirmedSeverity`; a manager or technician does that.
+    - **Repeat faults:** `recurrenceThreshold` reports for the same flat and category within
+      `recurrenceWindowDays` open a recurrence alert, one per flat and category.
+    - **Notifications** go to the estate's managers (or the admins if it has none): `DANGER_FLAG`,
+      `NEW_REPORT` (non-outage), `INCIDENT_CREATED` / `INCIDENT_UPDATED`, `RECURRENCE_ALERT`, plus the job
+      notifications below.
+
+    </details>
+
+    <details>
+    <summary><b>Status and jobs</b></summary>
+
+    Status moves one step at a time: `REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED`. Anything else is
+    `409 INVALID_STATUS_TRANSITION`. A report inside an incident follows the incident
+    (`409 REPORT_MANAGED_BY_INCIDENT`): change the incident instead.
+
+    A job (assignment) is for one incident or one report:
+    1. Manager assigns → target `ASSIGNED`. The technician is notified.
+    2. Technician starts → target `IN_PROGRESS`.
+    3. Technician completes with `workDone` → job `AWAITING_CONFIRMATION`. Residents still see "In progress".
+    4. Manager confirms → target `RESOLVED` (an incident's reports too), or sends it back with a reason.
+
+    Assigning someone else to a target that already has a job closes the old job (`REASSIGNED`) and tells
+    the old technician. Send an optional `reassignReason`; the old technician sees it.
+
+    </details>
+
+    <details>
+    <summary><b>Labels and choice lists</b></summary>
+
+    Don't hard-code category or status labels. `GET /public/meta` returns every choice list with its
+    display label (fault categories, statuses, severities, incident types, alert statuses) plus the
+    upload limits. It's public and cacheable for 5 minutes.
+
+    </details>
+
+    <details>
+    <summary><b>Error codes</b></summary>
+
+    `VALIDATION_ERROR` has `details: [{ path, message }]`. `path` is the field name (`email`,
+    `photos`, `estateIds.0`), so you can show each message under its field.
+
     | HTTP | code | When |
     | --- | --- | --- |
-    | 400 | VALIDATION_ERROR | Body, query or path is invalid (`details` lists each field) |
+    | 400 | VALIDATION_ERROR | Body, query or path is invalid |
     | 400 | INVALID_JSON | Body is not valid JSON |
     | 401 | UNAUTHORIZED | No or invalid token / cookie |
     | 401 | TOKEN_EXPIRED | Access token expired: refresh and retry |
-    | 401 | INVALID_CREDENTIALS | Wrong email or password |
+    | 401 | INVALID_CREDENTIALS | Wrong email or password, or the account isn't activated yet |
     | 403 | ACCOUNT_DISABLED | The account was deactivated |
-    | 400 | INVALID_CODE | Activation code wrong, used or expired |
-    | 400 | INVALID_RESET_TOKEN | Password-reset step expired or already used: enter the code again |
-    | 409 | EMAIL_LOCKED | The email of an activated account cannot be changed |
-    | 400 | INVALID_SETUP_TOKEN | Activation step expired: enter the code again |
-    | 400 | UNKNOWN_ESTATE | An estate in `estateIds` does not exist |
-    | 409 | CANNOT_DEACTIVATE_SELF | An admin tried to deactivate their own account |
     | 403 | FORBIDDEN | Role or estate not allowed |
-    | 404 | NOT_FOUND | Item does not exist or is not visible to you |
+    | 403 | CORS_NOT_ALLOWED | The frontend origin isn't on the allowlist |
+    | 400 | INVALID_CODE | Code wrong, used or expired |
+    | 400 | INVALID_SETUP_TOKEN | Activation step expired: enter the code again |
+    | 400 | INVALID_RESET_TOKEN | Reset step expired or already used: enter the code again |
+    | 400 | UNKNOWN_ESTATE | An estate in `estateIds` doesn't exist |
+    | 400 | INVALID_STAFF_ROLE | Only managers and technicians can be linked to an estate |
+    | 400 | TOO_MANY_PHOTOS | More than 4 photos |
+    | 404 | NOT_FOUND | Doesn't exist, or you can't see it |
     | 404 | QR_NOT_FOUND | Unknown QR code |
-    | 404 | TRACKING_NOT_FOUND | Reference and tracking code do not match |
+    | 404 | TRACKING_NOT_FOUND | Reference and tracking code don't match |
     | 409 | INVALID_STATUS_TRANSITION | Status move not allowed |
     | 409 | REPORT_MANAGED_BY_INCIDENT | Change the incident instead |
-    | 409 | TARGET_ALREADY_ASSIGNED | The incident / report already has an active job |
-    | 409 | TECHNICIAN_NOT_IN_ESTATE | Technician is not linked to that estate |
-    | 409 | INVALID_JOB_STATE | Job action out of order (e.g. completing before starting, confirming a job not marked done, acting on a reassigned job) |
+    | 409 | TARGET_ALREADY_ASSIGNED | Already has an active job |
+    | 409 | TECHNICIAN_NOT_IN_ESTATE | Technician isn't linked to that estate |
+    | 409 | INVALID_JOB_STATE | Job action out of order, e.g. completing before starting |
     | 409 | EMAIL_TAKEN | Email already used |
-    | 409 | ALREADY_EXISTS | Building name / unit label already used |
-    | 400 | INVALID_STAFF_ROLE | Only managers and technicians can be linked to an estate (admins see all) |
-    | 503 | QR_NOT_CONFIGURED | QR images need the frontend address (APP_URL) set on the server |
+    | 409 | EMAIL_LOCKED | An activated account's email can't be changed |
+    | 409 | CANNOT_DEACTIVATE_SELF | An admin tried to deactivate themselves |
+    | 409 | ALREADY_EXISTS | Building name or flat label already used |
     | 413 | FILE_TOO_LARGE | A photo is over 5 MB |
     | 413 | PAYLOAD_TOO_LARGE | Request body too large |
-    | 415 | UNSUPPORTED_FILE_TYPE | Photo is not JPEG, PNG or WebP |
-    | 400 | TOO_MANY_PHOTOS | More than 4 photos |
-    | 429 | RATE_LIMITED | Too many requests |
-    | 500 | INTERNAL_ERROR | Unexpected error |
+    | 415 | UNSUPPORTED_FILE_TYPE | Photo isn't JPEG, PNG or WebP |
+    | 429 | RATE_LIMITED | Too many requests: wait `Retry-After` seconds |
+    | 500 | INTERNAL_ERROR | Our bug. Quote the `X-Request-Id` header when reporting it. |
     | 503 | DB_UNAVAILABLE | Database unreachable |
+    | 503 | QR_NOT_CONFIGURED | QR images need `APP_URL` set on the server |
+
+    </details>
 servers:
   - url: /api/v1
     description: This server
@@ -166,8 +261,6 @@ tags:
     description: Live updates for the status board and manager alerts.
   - name: Analytics
     description: Dashboard figures.
-  - name: Later
-    description: Planned after the MVP (resident accounts). Shape may change.
 paths:
   /health:
     get:
@@ -2053,63 +2146,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  # ───────────────────────────── Later (resident accounts) ─────────────────────────────
-  /auth/register:
-    post:
-      tags: [Later]
-      operationId: registerResident
-      summary: 'Later: resident sign-up'
-      description: Not in the MVP. Residents report anonymously for now.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
-      responses:
-        '201':
-          description: Account created and logged in
-          headers:
-            Set-Cookie:
-              $ref: '#/components/headers/SetRefreshCookie'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthSessionResponse'
-        '400':
-          $ref: '#/components/responses/ValidationError'
-        '409':
-          $ref: '#/components/responses/EmailTaken'
-        '429':
-          $ref: '#/components/responses/RateLimited'
-  /me/reports:
-    get:
-      tags: [Later]
-      operationId: listMyReports
-      summary: 'Later: reports sent by the logged-in resident'
-      description: Not in the MVP.
-      parameters:
-        - $ref: '#/components/parameters/Page'
-        - $ref: '#/components/parameters/PageSize'
-      responses:
-        '200':
-          description: My reports
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/PublicReportStatus'
-                  meta:
-                    $ref: '#/components/schemas/PageMeta'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-
 components:
   securitySchemes:
     bearerAuth:
@@ -2758,30 +2794,6 @@ components:
           type: integer
           description: Jobs not yet completed, to help spread the work
           example: 2
-    RegisterRequest:
-      type: object
-      required: [fullName, email, password, unitQrToken]
-      properties:
-        fullName:
-          type: string
-          example: Tunde Bakare
-        email:
-          type: string
-          format: email
-          example: tunde.bakare@example.com
-        phone:
-          type: string
-          example: '+2348021112233'
-        password:
-          type: string
-          format: password
-          minLength: 8
-          example: my-secret-pass
-        unitQrToken:
-          type: string
-          description: Links the resident to their flat
-          example: q7Hk2mPx9TzR4wLb
-
     # ── Places ──
     Estate:
       type: object
