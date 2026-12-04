@@ -3,8 +3,11 @@
 
 const PING_MS = 25_000;
 const MAX_STREAMS_PER_USER = 5;
+// Access is checked only when a stream opens, so streams are closed after this long. EventSource
+// reconnects by itself and the reconnect checks the session and estate links again.
+const MAX_STREAM_MS = 15 * 60_000;
 
-/** @type {Set<{ user: { id: string, role: string }, estateIds: string[] | null, res: import('express').Response, ping: NodeJS.Timeout }>} */
+/** @type {Set<{ user: { id: string, role: string }, estateIds: string[] | null, res: import('express').Response, ping: NodeJS.Timeout, expiry: NodeJS.Timeout }>} */
 const clients = new Set();
 let lastId = 0;
 
@@ -31,15 +34,19 @@ export function openStream(req, res, { user, estateIds }) {
   const ping = setInterval(() => res.write(': ping\n\n'), PING_MS);
   ping.unref();
   const client = { user, estateIds, res, ping };
+  client.expiry = setTimeout(() => close(client), MAX_STREAM_MS);
+  client.expiry.unref();
   clients.add(client);
   req.on('close', () => {
     clearInterval(ping);
+    clearTimeout(client.expiry);
     clients.delete(client);
   });
 }
 
 function close(client) {
   clearInterval(client.ping);
+  clearTimeout(client.expiry);
   clients.delete(client);
   client.res.end();
 }
