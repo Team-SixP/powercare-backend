@@ -18,6 +18,11 @@ export default [
     },
   },
   {
+    // Command-line scripts print their results.
+    files: ['scripts/**/*.js'],
+    rules: { 'no-console': 'off' },
+  },
+  {
     files: ['tests/**/*.js'],
     languageOptions: { globals: { ...globals.jest } },
   },
