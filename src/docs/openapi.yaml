@@ -122,6 +122,8 @@ info:
     | 409 | INVALID_JOB_STATE | Job action out of order (e.g. completing before starting, confirming a job not marked done, acting on a reassigned job) |
     | 409 | EMAIL_TAKEN | Email already used |
     | 409 | ALREADY_EXISTS | Building name / unit label already used |
+    | 400 | INVALID_STAFF_ROLE | Only managers and technicians can be linked to an estate (admins see all) |
+    | 503 | QR_NOT_CONFIGURED | QR images need the frontend address (APP_URL) set on the server |
     | 413 | FILE_TOO_LARGE | A photo is over 5 MB |
     | 413 | PAYLOAD_TOO_LARGE | Request body too large |
     | 415 | UNSUPPORTED_FILE_TYPE | Photo is not JPEG, PNG or WebP |
@@ -877,6 +879,7 @@ paths:
       tags: [Estates]
       operationId: removeEstateStaff
       summary: Unlink a staff member from an estate (admin)
+      description: Their current jobs are kept so a manager can reassign them.
       responses:
         '204':
           description: Unlinked
@@ -1027,6 +1030,7 @@ paths:
       tags: [Buildings & units]
       operationId: getBuildingQrCode
       summary: Printable QR code for a building (common areas)
+      description: PNG (600 px) or SVG. The code opens `{APP_URL}/report/{qrToken}`. `503 QR_NOT_CONFIGURED` until APP_URL is set.
       parameters:
         - $ref: '#/components/parameters/QrFormat'
       responses:
@@ -1043,6 +1047,7 @@ paths:
       tags: [Buildings & units]
       operationId: getUnitQrCode
       summary: Printable QR code for a flat
+      description: PNG (600 px) or SVG. The code opens `{APP_URL}/report/{qrToken}`. `503 QR_NOT_CONFIGURED` until APP_URL is set.
       parameters:
         - $ref: '#/components/parameters/QrFormat'
       responses:
@@ -2901,7 +2906,8 @@ components:
         reportUrl:
           type: string
           format: uri
-          description: The link inside the QR code
+          nullable: true
+          description: The link inside the QR code (null until the server knows the frontend address)
           example: https://powercare.example.com/report/b3Rt8vQw1ZxK6nMa
         createdAt:
           type: string
@@ -2936,6 +2942,7 @@ components:
         reportUrl:
           type: string
           format: uri
+          nullable: true
           example: https://powercare.example.com/report/q7Hk2mPx9TzR4wLb
         openReportCount:
           type: integer
