@@ -13,6 +13,7 @@ import {
 } from './modules/properties/properties.routes.js';
 import { reportsRouter } from './modules/reports/reports.routes.js';
 import { recurrenceRouter } from './modules/recurrence/recurrence.routes.js';
+import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 import { eventsRouter, notificationsRouter } from './modules/notifications/notifications.routes.js';
 
 export const apiRouter = Router();
@@ -28,5 +29,6 @@ apiRouter.use('/buildings', buildingsRouter);
 apiRouter.use('/units', unitsRouter);
 apiRouter.use('/reports', reportsRouter);
 apiRouter.use('/recurrence-alerts', recurrenceRouter);
+apiRouter.use('/analytics', analyticsRouter);
 apiRouter.use('/notifications', notificationsRouter);
 apiRouter.use('/events', eventsRouter);
