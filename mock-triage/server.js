@@ -82,7 +82,8 @@ function triage({ description, category }) {
 
 function hasValidKey(req) {
   const given = Buffer.from(String(req.headers['x-api-key'] ?? ''));
-  const expected = Buffer.from(env.TRIAGE_API_KEY);
+  const expected = Buffer.from(env.TRIAGE_API_KEY ?? '');
+  if (expected.length === 0) return false;
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
