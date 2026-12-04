@@ -1,4 +1,3 @@
-// notifications schemas: Zod schemas for notifications and the live-update stream.
 import { z } from 'zod';
 import { pageQuery } from '../../lib/pagination.js';
 

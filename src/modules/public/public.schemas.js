@@ -1,4 +1,3 @@
-// public schemas: QR token, report submission (multipart text fields) and tracking.
 import { z } from 'zod';
 import { FAULT_CATEGORIES, values } from '../../lib/choices.js';
 

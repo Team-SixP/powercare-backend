@@ -1,4 +1,3 @@
-// public service: no-login QR endpoints for residents.
 import bcrypt from 'bcryptjs';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
@@ -44,7 +43,7 @@ export function getMeta() {
 }
 
 /**
- * Finds the flat or building behind a QR token. Flat QR codes are checked first.
+ * Flat QR codes are checked first, then building ones.
  * @param {string} qrToken
  * @returns {Promise<{ kind: 'UNIT'|'BUILDING', estateId: string, buildingId: string, unitId: string|null,
  *   estateName: string, buildingName: string, unitLabel: string|null }>}
@@ -85,7 +84,7 @@ async function findLocation(qrToken) {
 }
 
 /**
- * What a resident sees after scanning a QR code. No IDs are exposed.
+ * No database IDs are exposed to the resident.
  * @param {string} qrToken
  */
 export async function resolveQrCode(qrToken) {
@@ -94,8 +93,8 @@ export async function resolveQrCode(qrToken) {
 }
 
 /**
- * Uploads photos for a saved report. A failed upload never fails the report: it is logged
- * and the photo is skipped, and the receipt says how many were stored.
+ * A failed upload never fails the report: it's logged and skipped, and the receipt says how
+ * many photos were stored.
  * @returns {Promise<number>} photos stored
  */
 async function savePhotos(report, files) {
@@ -123,8 +122,8 @@ async function savePhotos(report, files) {
 }
 
 /**
- * Saves a resident's report from a QR code, runs the instant danger check and emits
- * report.created for grouping, AI triage, recurrence and notifications.
+ * Runs the keyword danger check inline, then emits report.created for grouping, AI triage,
+ * recurrence and notifications.
  * @param {{ qrToken: string, category: string, description: string, reporterName?: string,
  *   reporterPhone?: string }} input
  * @param {Array<{ buffer: Buffer, mimetype: string, size: number }>} files
@@ -182,7 +181,6 @@ export async function createReport(input, files = []) {
 }
 
 /**
- * A report's progress, for the resident who holds its reference and tracking code.
  * @param {{ reference: string, trackingCode: string }} input
  * @throws {AppError} 404 TRACKING_NOT_FOUND (same answer for a wrong reference or a wrong code)
  */

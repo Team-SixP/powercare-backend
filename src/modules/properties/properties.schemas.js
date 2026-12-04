@@ -1,4 +1,3 @@
-// properties schemas: Zod schemas for estates, staff links, buildings, flats and QR codes.
 import { z } from 'zod';
 import { pageQuery } from '../../lib/pagination.js';
 

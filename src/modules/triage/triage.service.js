@@ -1,6 +1,4 @@
-// triage service: the instant keyword danger check (inside the request) and the AI triage
-// (report.created handler, after the response). The AI only suggests: its output goes to
-// TriageResult and never into Report.confirmedSeverity.
+// The AI only suggests: its output goes to TriageResult, never Report.confirmedSeverity.
 import { prisma } from '../../config/prisma.js';
 import { logger } from '../../config/logger.js';
 import { requestTriage } from '../../lib/triageClient.js';
@@ -8,8 +6,8 @@ import { requestTriage } from '../../lib/triageClient.js';
 export { checkDanger } from './keywordRules.js';
 
 /**
- * report.created handler: asks the AI service for a suggestion and stores it. On failure the
- * TriageResult is marked FAILED with the reason; the report itself is unaffected.
+ * report.created handler, runs after the response. On failure the TriageResult is marked FAILED;
+ * the report itself is never affected.
  * @param {string} reportId
  * @param {{ request?: typeof requestTriage }} [deps] for tests
  * @returns {Promise<null | { reportId: string, estateId: string, status: 'COMPLETED'|'FAILED',

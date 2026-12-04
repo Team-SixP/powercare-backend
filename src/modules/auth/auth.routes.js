@@ -1,4 +1,3 @@
-// auth routes: /api/v1/auth
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authLimiter, codeSendLimiter } from '../../middleware/rateLimiters.js';

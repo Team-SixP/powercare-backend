@@ -37,7 +37,6 @@ function on(event, name, handler) {
 
 let registered = false;
 
-/** Wires every handler once. */
 export function registerEventHandlers() {
   if (registered) return;
   registered = true;

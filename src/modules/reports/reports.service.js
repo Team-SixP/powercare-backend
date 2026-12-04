@@ -1,5 +1,3 @@
-// reports service: what residents sent, as seen by staff: listing, details, status of single
-// reports and the human-confirmed severity.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { assertTransition } from '../../lib/statusMachine.js';
@@ -20,7 +18,7 @@ export const reportSummaryInclude = {
 };
 
 /**
- * The ReportSummary shape of the API. Never includes the reporter's phone or tracking code.
+ * Matches ReportSummary in openapi.yaml. Leaves out the reporter's phone and tracking code.
  * @param {object} report a report loaded with reportSummaryInclude
  */
 export function toReportSummary(report) {
@@ -55,7 +53,7 @@ export function toReportSummary(report) {
 }
 
 /**
- * A report as ReportSummary, for live updates. No access check: callers filter by estate.
+ * For live updates. No access check: callers filter by estate.
  * @param {string} reportId
  */
 export async function getReportSummary(reportId) {
@@ -67,7 +65,7 @@ export async function getReportSummary(reportId) {
 }
 
 /**
- * Moves a single report one step (compare-and-set) and writes history. Run inside a transaction.
+ * Compare-and-set, writes history. Run inside a transaction.
  * @param {import('@prisma/client').Prisma.TransactionClient} tx
  * @param {{ id: string, status: string }} report as read before the move
  * @param {string} status
@@ -104,7 +102,6 @@ const notFound = () => new AppError(404, 'NOT_FOUND', 'Report not found');
 const person = { select: { id: true, fullName: true } };
 
 /**
- * Reports the user may see, newest first.
  * @param {{ id: string, role: string }} user
  * @param {{ estateId?: string, buildingId?: string, unitId?: string, status?: string[],
  *   category?: string, dangerous?: boolean, incidentId?: string, from?: Date, to?: Date,
@@ -146,8 +143,7 @@ async function findVisible(user, reportId) {
 }
 
 /**
- * Full report for staff: photos, the AI suggestion, the reporter's contact (if given), history
- * and jobs. The tracking code is never returned (only its hash is stored).
+ * Includes the reporter's contact if given. The tracking code can't be returned: only its hash is stored.
  * @param {{ id: string, role: string }} user
  * @param {string} reportId
  * @throws {AppError} 404 NOT_FOUND (also for another estate's report)
@@ -200,7 +196,7 @@ export async function getReport(user, reportId) {
 }
 
 /**
- * Moves a single report one step. Reports inside an incident follow the incident instead.
+ * Reports inside an incident follow the incident instead.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} reportId
  * @param {{ status: string, note?: string }} body
@@ -222,8 +218,7 @@ export async function updateReportStatus(user, reportId, { status, note }) {
 }
 
 /**
- * A manager or technician confirms the severity: the human decision. The AI suggestion in
- * TriageResult is left untouched and never copied here.
+ * Human decision only. The AI suggestion in TriageResult is never copied here.
  * @param {{ id: string, role: string }} user
  * @param {string} reportId
  * @param {{ severity: string, note?: string }} body

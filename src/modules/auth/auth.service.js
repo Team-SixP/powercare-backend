@@ -1,4 +1,3 @@
-// auth service: login, refresh-token rotation, logout and the current user.
 import bcrypt from 'bcryptjs';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
@@ -18,7 +17,7 @@ const invalidCredentials = () =>
 const invalidSession = () => new AppError(401, 'UNAUTHORIZED', 'Session expired, please log in');
 
 /**
- * Stores a new refresh token for the user and returns the raw value (for the cookie).
+ * Stores a new refresh token and returns the raw value for the cookie.
  * @param {import('@prisma/client').Prisma.TransactionClient} db
  * @param {string} userId
  */
@@ -40,7 +39,6 @@ function session(user, refreshToken) {
 }
 
 /**
- * Checks email and password and starts a session.
  * @param {{ email: string, password: string }} credentials email already lower-cased
  * @returns {Promise<{ accessToken: string, expiresIn: number, refreshToken: string, user: object }>}
  * @throws {AppError} 401 INVALID_CREDENTIALS, 403 ACCOUNT_DISABLED
@@ -59,7 +57,7 @@ export async function login({ email, password }) {
   if (!user.isActive)
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account has been deactivated');
 
-  // Housekeeping: drop this user's expired tokens.
+  // Drop this user's expired tokens while we're here.
   await prisma.refreshToken.deleteMany({
     where: { userId: user.id, expiresAt: { lt: new Date() } },
   });
@@ -68,7 +66,7 @@ export async function login({ email, password }) {
 }
 
 /**
- * Starts a session for a user who has just proved who they are (e.g. after activation).
+ * For a user who has already proved who they are (e.g. after activation).
  * @param {string} userId
  */
 export async function startSession(userId) {
@@ -78,9 +76,8 @@ export async function startSession(userId) {
 }
 
 /**
- * Swaps a refresh token for a new access token and a new refresh token (rotation).
- * Presenting a token that was already used revokes every session of that user, because it
- * means the token was probably stolen.
+ * Rotates the refresh token. Reusing an already-used token revokes all the user's sessions,
+ * since it was probably stolen.
  * @param {string | undefined} refreshToken raw value from the cookie
  * @throws {AppError} 401 UNAUTHORIZED
  */
@@ -119,7 +116,7 @@ export async function refresh(refreshToken) {
 }
 
 /**
- * Ends the session that owns this refresh token. Unknown or missing tokens are ignored.
+ * Unknown or missing tokens are ignored.
  * @param {string | undefined} refreshToken
  */
 export async function logout(refreshToken) {
@@ -131,7 +128,7 @@ export async function logout(refreshToken) {
 }
 
 /**
- * Revokes every active refresh token of a user (used on token theft and when deactivating).
+ * Used on token theft and when deactivating an account.
  * @param {string} userId
  * @param {Date} [at]
  */
@@ -143,7 +140,7 @@ export async function revokeAllSessions(userId, at = new Date()) {
 }
 
 /**
- * The logged-in user, read fresh from the database.
+ * Read fresh from the database, not from the JWT.
  * @param {string} userId
  * @throws {AppError} 401 UNAUTHORIZED if the account no longer exists or is disabled
  */
@@ -154,8 +151,8 @@ export async function getCurrentUser(userId) {
 }
 
 /**
- * Who is opening a live-update stream, from the refresh cookie (EventSource can't send an
- * Authorization header). The token is checked but not rotated.
+ * Uses the refresh cookie because EventSource can't send an Authorization header.
+ * The token is checked but not rotated.
  * @param {string | undefined} refreshToken raw value from the cookie
  * @returns {Promise<{ id: string, role: string }>}
  * @throws {AppError} 401 UNAUTHORIZED

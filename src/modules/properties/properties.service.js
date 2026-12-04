@@ -1,4 +1,3 @@
-// properties service: estates, buildings, units and their detection settings.
 import QRCode from 'qrcode';
 import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
@@ -13,8 +12,7 @@ import { toUserResponse, userWithEstates } from '../users/users.service.js';
 const forbidden = () => new AppError(403, 'FORBIDDEN', 'You do not have access to this estate');
 
 /**
- * Estates a staff member may see: null means all (admins), otherwise the estates they are
- * linked to through EstateStaff.
+ * null means all estates (admins).
  * @param {{ id: string, role: string }} user
  * @returns {Promise<string[] | null>}
  */
@@ -28,7 +26,7 @@ export async function getVisibleEstateIds(user) {
 }
 
 /**
- * Prisma filter on estateId for what the user may see, optionally narrowed to one estate.
+ * Prisma where-clause on estateId, optionally narrowed to one estate.
  * @param {{ id: string, role: string }} user
  * @param {string} [estateId] from the query string
  * @returns {Promise<{ estateId?: string | { in: string[] } }>}
@@ -44,7 +42,6 @@ export async function estateFilter(user, estateId) {
 }
 
 /**
- * True when the user may see items of this estate.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  */
@@ -54,8 +51,7 @@ export async function canSeeEstate(user, estateId) {
 }
 
 /**
- * Detection settings for an estate. A missing row is created with the defaults from the
- * schema, so the values always come from EstateSettings and are never hard-coded here.
+ * Creates the row with schema defaults if it's missing, so nothing is hard-coded here.
  * @param {string} estateId
  * @returns {Promise<{ groupingWindowMinutes: number, recurrenceThreshold: number,
  *   recurrenceWindowDays: number, gridOutageMinBuildings: number }>}
@@ -69,8 +65,7 @@ export function getEstateSettings(estateId) {
 }
 
 /**
- * Active technicians linked to an estate, with their open (not yet done) jobs, for the
- * "Assign technician" picker. Fewest open jobs first.
+ * For the "Assign technician" picker: active technicians with their open jobs, fewest first.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @throws {AppError} 404 NOT_FOUND for an estate the user can't see
@@ -122,7 +117,7 @@ function toEstate(estate) {
   };
 }
 
-/** Loads an estate the user may see, or 404 (also for estates of others). */
+// 404 (not 403) for estates the user isn't linked to.
 async function findVisibleEstate(user, estateId) {
   const estate = await prisma.estate.findUnique({
     where: { id: estateId },
@@ -133,7 +128,6 @@ async function findVisibleEstate(user, estateId) {
 }
 
 /**
- * Estates the user may see, by name. Admins see all.
  * @param {{ id: string, role: string }} user
  * @param {{ page: number, pageSize: number }} query
  */
@@ -161,7 +155,6 @@ export async function getEstate(user, estateId) {
 }
 
 /**
- * Creates an estate with default detection settings (admin).
  * @param {{ name: string, address: string, city: string, state: string }} input
  */
 export async function createEstate(input) {
@@ -203,7 +196,6 @@ const settingsFields = ({
 });
 
 /**
- * Detection settings as the API shows them.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  */
@@ -213,7 +205,7 @@ export async function getSettings(user, estateId) {
 }
 
 /**
- * Changes detection settings; applies to reports received from now on.
+ * Applies to reports received from now on.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @param {object} changes only the fields to change
@@ -231,7 +223,6 @@ export async function updateSettings(user, estateId, changes) {
 // ───────────────────────────── Estate staff ─────────────────────────────
 
 /**
- * Managers and technicians linked to the estate, by name.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} estateId
  * @param {{ role?: 'MANAGER'|'TECHNICIAN' }} query
@@ -247,7 +238,7 @@ export async function listEstateStaff(user, estateId, { role }) {
 }
 
 /**
- * Links a manager or technician to an estate (admin). Linking twice is fine.
+ * Linking twice is fine.
  * @param {string} estateId
  * @param {string} userId
  * @throws {AppError} 404 NOT_FOUND, 400 INVALID_STAFF_ROLE for admins
@@ -274,7 +265,7 @@ export async function addEstateStaff(estateId, userId) {
 }
 
 /**
- * Unlinks a staff member (admin). Their existing jobs stay as they are so a manager can reassign them.
+ * Their existing jobs stay so a manager can reassign them.
  * @param {string} estateId
  * @param {string} userId
  */
@@ -284,7 +275,7 @@ export async function removeEstateStaff(estateId, userId) {
 
 // ───────────────────────────── Buildings and flats ─────────────────────────────
 
-/** The link inside a QR code, or null until the frontend address (APP_URL) is set. */
+/** null until APP_URL (the frontend) is set. */
 export const reportUrlFor = (qrToken, appUrl = env.APP_URL) =>
   appUrl ? `${appUrl}/report/${qrToken}` : null;
 
@@ -317,7 +308,7 @@ export async function listBuildings(user, estateId) {
 }
 
 /**
- * Adds a building with a fresh QR token for common-area reports (manager, admin).
+ * The building's QR code is for common-area reports.
  * @param {{ id: string, role: string }} user
  * @param {string} estateId
  * @param {{ name: string }} input
@@ -379,7 +370,7 @@ const unitCounts = {
 };
 
 /**
- * Flats in a building with their open reports and whether a recurrence alert is active.
+ * Includes each flat's open reports and whether it has an active recurrence alert.
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  */
@@ -390,7 +381,6 @@ export async function listUnits(user, buildingId) {
 }
 
 /**
- * Adds a flat with a fresh QR token (manager, admin).
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  * @param {{ label: string }} input
@@ -441,7 +431,6 @@ async function renderQr(qrToken, format, name) {
 }
 
 /**
- * Printable QR code for a building's common areas.
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  * @param {'png'|'svg'} format
@@ -452,7 +441,6 @@ export async function getBuildingQr(user, buildingId, format) {
 }
 
 /**
- * Printable QR code for a flat.
  * @param {{ id: string, role: string }} user
  * @param {string} unitId
  * @param {'png'|'svg'} format
@@ -466,8 +454,7 @@ export async function getUnitQr(user, unitId, format) {
 // ───────────────────────────── Flat history ─────────────────────────────
 
 /**
- * Everything that happened to a flat, newest first: its reports, the jobs that covered it
- * (directly or through an incident) and its recurrence alerts.
+ * Reports, jobs (direct or through an incident) and recurrence alerts, newest first.
  * @param {{ id: string, role: string }} user
  * @param {string} unitId
  */

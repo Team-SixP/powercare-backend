@@ -1,4 +1,4 @@
-// Fake AI triage service for local development. Implements the contract in CLAUDE.md:
+// Fake AI triage service for local dev, same contract as CLAUDE.md:
 // POST /triage  (x-api-key)  { reportId, description, category }
 //   → { suggestedCategory, urgency, dangerFlags, confidence, modelVersion }
 // MOCK_TRIAGE_DELAY_MS and MOCK_TRIAGE_FAIL_RATE simulate slow or failing AI to exercise timeouts and retries.

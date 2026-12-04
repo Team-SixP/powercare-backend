@@ -1,4 +1,3 @@
-// Starts the HTTP server and shuts it down gracefully on SIGTERM / SIGINT.
 import http from 'node:http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';

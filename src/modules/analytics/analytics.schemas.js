@@ -1,4 +1,3 @@
-// analytics schemas: Zod schemas for the dashboard figures.
 import { z } from 'zod';
 
 const MAX_PERIOD_DAYS = 366;

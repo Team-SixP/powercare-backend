@@ -1,4 +1,3 @@
-// incidents controller: thin handlers (read request → call service → send response).
 import * as incidents from './incidents.service.js';
 
 export async function listIncidents(req, res) {

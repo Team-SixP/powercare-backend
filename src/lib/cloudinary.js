@@ -1,4 +1,3 @@
-// Cloudinary: upload and delete report photos.
 import { v2 as cloudinary } from 'cloudinary';
 import { env } from '../config/env.js';
 
@@ -12,7 +11,6 @@ cloudinary.config({
 const FOLDER = 'powercare/reports';
 
 /**
- * Uploads one image.
  * @param {Buffer} buffer
  * @param {string} name file name without extension, e.g. "pcn-000123-1"
  * @returns {Promise<{ url: string, publicId: string }>}

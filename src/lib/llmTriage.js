@@ -1,10 +1,8 @@
-// AI triage through Cloudflare Workers AI (a hosted language model, OpenAI-compatible chat API).
-// Only the fault description and the resident's chosen category are sent: never names, phone
-// numbers or ids. The model's answer is checked against the triage contract before use.
+// Cloudflare Workers AI (OpenAI-compatible chat API). Only the description and category are
+// sent, never names, phone numbers or ids. The answer is checked against the triage contract.
 import { env } from '../config/env.js';
 import { toTriageAnswer } from './triageContract.js';
 
-/** Workers AI chat endpoint for the account. */
 export const chatUrl = (accountId = env.CLOUDFLARE_ACCOUNT_ID) =>
   `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1/chat/completions`;
 export const MAX_DESCRIPTION_CHARS = 2000;
@@ -60,7 +58,6 @@ Reply with one JSON object only, exactly these keys:
 {"suggestedCategory": "...", "urgency": "...", "dangerFlags": [...], "confidence": 0.0}`;
 
 /**
- * The chat request for one report.
  * @param {{ description: string, category: string }} input
  * @param {string} [model]
  */

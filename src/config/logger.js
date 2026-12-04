@@ -1,4 +1,3 @@
-// Shared pino logger. Pretty output in development, JSON everywhere else.
 import pino from 'pino';
 import { env } from './env.js';
 

@@ -1,4 +1,4 @@
-// public routes: /api/v1/public (no login, stricter rate limit).
+// No login, so these get a stricter rate limit.
 import { Router } from 'express';
 import { publicLimiter } from '../../middleware/rateLimiters.js';
 import { photoUpload } from '../../middleware/upload.js';

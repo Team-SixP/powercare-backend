@@ -1,5 +1,4 @@
-// Operational error with an HTTP status and a stable machine-readable code.
-// The central error handler turns it into { error: { code, message, details? } }.
+// The central error handler turns this into { error: { code, message, details? } }.
 export class AppError extends Error {
   /**
    * @param {number} status HTTP status code, e.g. 404

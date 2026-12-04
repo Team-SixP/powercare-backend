@@ -1,5 +1,3 @@
-// incidents service: grouping reports into incidents (report.created handler), and listing,
-// details, type override, status and severity for staff.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { runExclusive } from '../../lib/keyedQueue.js';
@@ -19,11 +17,10 @@ import {
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
-/** Serialises grouping per estate across processes (Postgres advisory lock, released on commit). */
+/** Serialises grouping per estate, across processes too. Advisory lock, released on commit. */
 const lockEstate = (tx, estateId) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`grouping:${estateId}`}::text))`;
 
-/** Recomputes the cached counts of an incident and returns them. */
 async function refreshCounts(tx, incidentId) {
   const groups = await tx.report.groupBy({
     by: ['unitId'],
@@ -63,9 +60,9 @@ async function attachReport(tx, report, incident) {
 }
 
 /**
- * Merges open, unassigned building outages into one GRID_OUTAGE incident when outages are
- * open in at least gridOutageMinBuildings buildings. Incidents a manager has classified or
- * assigned are left alone. Reports are moved, never deleted; the emptied incidents are removed.
+ * Merges open building outages into one GRID_OUTAGE once gridOutageMinBuildings is reached.
+ * Skips incidents a manager has classified or assigned. Reports are moved, never deleted;
+ * the emptied incidents are removed.
  * @returns {Promise<{ incident: object, mergedIncidentIds: string[] } | null>}
  */
 async function mergeIntoGridOutage(tx, report, settings, since) {
@@ -107,9 +104,9 @@ async function mergeIntoGridOutage(tx, report, settings, since) {
 }
 
 /**
- * report.created handler: attaches an outage report to an open incident in the same building
- * (or the estate's open grid outage) whose last report is within groupingWindowMinutes, or
- * creates a new incident. Suggests the incident type unless a manager has set it.
+ * report.created handler. Joins an open incident in the same building (or the estate's open
+ * grid outage) last reported within groupingWindowMinutes, else opens a new one. Never changes
+ * a type the manager has set.
  * @param {string} reportId
  * @returns {Promise<null | { incidentId: string, estateId: string, created: boolean,
  *   typeChange: { from: string, to: string } | null, mergedIncidentIds: string[] }>}
@@ -214,7 +211,7 @@ const summaryInclude = {
   _count: { select: { reports: { where: { isPotentiallyDangerous: true } } } },
 };
 
-/** The IncidentSummary shape of the API. */
+/** Matches IncidentSummary in openapi.yaml. */
 export function toIncidentSummary(incident) {
   return {
     id: incident.id,
@@ -236,7 +233,7 @@ export function toIncidentSummary(incident) {
 }
 
 /**
- * An incident as IncidentSummary, for live updates. No access check: callers filter by estate.
+ * For live updates. No access check: callers filter by estate.
  * @param {string} incidentId
  */
 export async function getIncidentSummary(incidentId) {
@@ -248,7 +245,7 @@ export async function getIncidentSummary(incidentId) {
 }
 
 /**
- * Incidents the user may see, most recently active first.
+ * Most recently active first.
  * @param {{ id: string, role: string }} user
  * @param {{ estateId?: string, buildingId?: string, status?: string[], type?: string,
  *   page: number, pageSize: number }} query
@@ -278,7 +275,6 @@ async function findVisible(user, incidentId) {
 }
 
 /**
- * Full incident: linked reports, affected buildings and flats, jobs and history.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @throws {AppError} 404 NOT_FOUND (also when the incident is in another estate)
@@ -336,8 +332,7 @@ const announce = (incident) =>
   });
 
 /**
- * A manager corrects the incident type. typeSource becomes MANAGER, so grouping never changes
- * it again. The title follows the new type.
+ * Sets typeSource = MANAGER so grouping never changes the type again.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ type: string }} body
@@ -374,8 +369,8 @@ export async function overrideType(user, incidentId, { type }) {
 }
 
 /**
- * Moves an incident one step (compare-and-set, so two people can't both move it) and its reports
- * with it, writing history for each. RESOLVED sets resolvedAt. Run inside a transaction.
+ * Compare-and-set so two people can't both move it. Reports follow, each with history.
+ * Run inside a transaction.
  * @param {import('@prisma/client').Prisma.TransactionClient} tx
  * @param {{ id: string, number: number, status: string }} incident as read before the move
  * @param {string} status
@@ -426,8 +421,7 @@ export async function moveIncidentStatus(tx, incident, status, { userId, note })
 }
 
 /**
- * Moves an incident one step along REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED. Its reports
- * follow, each with a history entry; RESOLVED also sets resolvedAt on all of them.
+ * Linked reports move with the incident.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ status: string, note?: string }} body
@@ -444,8 +438,7 @@ export async function updateStatus(user, incidentId, { status, note }) {
 }
 
 /**
- * A manager or technician confirms the incident's severity. This is the human decision; the
- * AI's suggestion on each report is left as it is.
+ * Human decision only: the AI suggestion on each report is left as is.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
  * @param {{ severity: string, note?: string }} body

@@ -1,4 +1,3 @@
-// reports controller: thin handlers for staff report screens.
 import * as reports from './reports.service.js';
 
 const id = (req) => req.validated.params.reportId;

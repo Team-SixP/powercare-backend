@@ -1,4 +1,3 @@
-// Grouping: report.created → attach the report to an incident or open a new one.
 import { EVENTS, eventBus } from '../../events/eventBus.js';
 import { groupReport } from './incidents.service.js';
 

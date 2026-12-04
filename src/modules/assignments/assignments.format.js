@@ -1,4 +1,4 @@
-// How jobs are shown in API responses (shared by the assignments and incidents services).
+// Shared by the assignments and incidents services.
 import { FAULT_CATEGORIES } from '../../lib/choices.js';
 import { formatIncidentRef, formatReportRef } from '../../lib/references.js';
 
@@ -41,7 +41,7 @@ export const assignmentInclude = {
   },
 };
 
-/** The job's state, from its timestamps. */
+/** Derived from the timestamps; there is no state column. */
 export function assignmentState(assignment) {
   if (!assignment.isActive) return 'REASSIGNED';
   if (assignment.confirmedAt) return 'CONFIRMED';
@@ -90,7 +90,7 @@ function target(assignment) {
 }
 
 /**
- * The Assignment shape of the API.
+ * Matches the Assignment schema in openapi.yaml.
  * @param {object} assignment an assignment loaded with assignmentInclude
  */
 export function toAssignmentResponse(assignment) {

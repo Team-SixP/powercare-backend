@@ -1,4 +1,4 @@
-// auth controller: thin handlers; the refresh token only ever travels in an HttpOnly cookie.
+// The refresh token only ever travels in an HttpOnly cookie.
 import { env } from '../../config/env.js';
 import * as authService from './auth.service.js';
 import * as onboarding from './onboarding.service.js';

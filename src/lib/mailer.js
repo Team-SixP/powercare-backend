@@ -1,4 +1,4 @@
-// Mailer: sends through Brevo's HTTP API (HTTPS, port 443). Render's free plan blocks the
+// Sends through Brevo's HTTP API (HTTPS, port 443). Render's free plan blocks the
 // SMTP ports, so SMTP is not used. Message bodies are never logged: they can hold codes.
 import { env } from '../config/env.js';
 
@@ -19,7 +19,6 @@ export function parseSender(from) {
 const sender = parseSender(env.MAIL_FROM);
 
 /**
- * Sends one email.
  * @param {{ to: string, subject: string, text: string, html?: string }} message
  * @throws {Error} when Brevo refuses the message or does not answer in time
  */

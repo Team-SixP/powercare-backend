@@ -1,4 +1,3 @@
-// incidents schemas: Zod schemas for incident listing, details, type override, status and severity.
 import { z } from 'zod';
 import { INCIDENT_TYPES, SEVERITIES, WORK_STATUSES, values } from '../../lib/choices.js';
 import { pageQuery } from '../../lib/pagination.js';

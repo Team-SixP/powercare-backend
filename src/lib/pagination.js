@@ -1,4 +1,3 @@
-// Page / pageSize query parameters and the meta block for paginated lists.
 import { z } from 'zod';
 
 export const pageQuery = {

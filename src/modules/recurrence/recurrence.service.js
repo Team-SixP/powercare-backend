@@ -1,5 +1,3 @@
-// recurrence service: detects flats whose same fault keeps coming back (report.created handler),
-// and lets managers work through the alerts.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
@@ -11,9 +9,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
 
 /**
- * report.created handler: counts the flat's reports in the same category within
- * recurrenceWindowDays. At or above recurrenceThreshold it creates an OPEN alert, or updates
- * the flat's active (not CLOSED) alert for that category, so there is never more than one.
+ * report.created handler. At or above recurrenceThreshold it creates an OPEN alert or updates
+ * the flat's active (not CLOSED) one for that category, so there's only ever one.
  * Common-area reports (no flat) are skipped.
  * @param {string} reportId
  * @returns {Promise<null | { alertId: string, estateId: string, unitId: string, category: string,
@@ -74,7 +71,7 @@ const alertInclude = {
   acknowledgedBy: { select: { id: true, fullName: true } },
 };
 
-/** The RecurrenceAlert shape of the API (alert loaded with unit.building and acknowledgedBy). */
+/** Matches RecurrenceAlert in openapi.yaml. Needs unit.building and acknowledgedBy loaded. */
 export function toRecurrenceAlert(alert) {
   return {
     id: alert.id,
@@ -95,7 +92,7 @@ export function toRecurrenceAlert(alert) {
 }
 
 /**
- * An alert as RecurrenceAlert, for live updates. No access check: callers filter by estate.
+ * For live updates. No access check: callers filter by estate.
  * @param {string} alertId
  */
 export async function getRecurrenceAlert(alertId) {
@@ -112,7 +109,7 @@ export async function getRecurrenceAlert(alertId) {
 const ALERT_ORDER = ['OPEN', 'ACKNOWLEDGED', 'INSPECTION_SCHEDULED', 'CLOSED'];
 
 /**
- * Alerts in the estates the user may see, most recent repeat first.
+ * Most recent repeat first.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {{ estateId?: string, status?: string, page: number, pageSize: number }} query
  *   status defaults to OPEN
@@ -134,7 +131,6 @@ export async function listRecurrenceAlerts(user, query) {
 }
 
 /**
- * A manager acknowledges an alert, schedules an inspection or closes it, optionally with a note.
  * The first move away from OPEN records who acknowledged it.
  * @param {{ id: string, role: string }} user manager or admin
  * @param {string} alertId

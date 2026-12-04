@@ -1,5 +1,3 @@
-// notifications service: in-app notifications for staff: creating them (event handlers),
-// listing them and marking them read.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
@@ -21,8 +19,7 @@ const place = (report) =>
     : `${report.building.name} (common area)`;
 
 /**
- * Who gets an estate's alerts: its active managers. If the estate has none, the active admins,
- * so an alert is never lost.
+ * An estate's active managers, or the active admins if it has none, so no alert is lost.
  * @param {string} estateId
  * @returns {Promise<string[]>} user ids
  */
@@ -40,7 +37,7 @@ export async function findEstateRecipients(estateId) {
 }
 
 /**
- * Creates one notification per recipient and announces each on the event bus (for SSE).
+ * One notification per recipient, each also emitted on the event bus for SSE.
  * @param {string[]} userIds
  * @param {{ type: string, title: string, body: string, data?: object }} message
  * @returns {Promise<object[]>} the notifications created
@@ -172,7 +169,6 @@ export async function notifyAiDanger(triage) {
   });
 }
 
-/** Loads a job with what its notifications need. */
 const loadJob = (assignmentId) =>
   prisma.assignment.findUnique({
     where: { id: assignmentId },
@@ -255,7 +251,7 @@ export async function notifyJobChange({ assignmentId, estateId, technicianId, ac
 
 // ───────────────────────────── Staff endpoints ─────────────────────────────
 
-/** The Notification shape of the API. */
+/** Matches the Notification schema in openapi.yaml. */
 export const toNotificationResponse = (notification) => ({
   id: notification.id,
   type: notification.type,
@@ -267,7 +263,7 @@ export const toNotificationResponse = (notification) => ({
 });
 
 /**
- * The user's notifications, newest first, with the unread count for the badge.
+ * Newest first, with the unread count for the badge.
  * @param {string} userId
  * @param {{ unread?: boolean, page: number, pageSize: number }} query
  */
@@ -286,7 +282,7 @@ export async function listNotifications(userId, query) {
 }
 
 /**
- * Marks one of the user's notifications as read (already read is fine).
+ * Already read is fine.
  * @param {string} userId
  * @param {string} notificationId
  * @throws {AppError} 404 NOT_FOUND when it doesn't exist or belongs to someone else

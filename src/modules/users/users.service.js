@@ -1,16 +1,16 @@
-// users service: staff accounts (admin only). New accounts are activated by the person
-// through an emailed code; the admin never sets a password.
+// Staff accounts (admin only). People activate their own account with an emailed code;
+// the admin never sets a password.
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../lib/AppError.js';
 import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
 
-/** Prisma include that loads what toUserResponse needs. */
+/** Prisma include for toUserResponse. */
 export const userWithEstates = {
   estateRoles: { include: { estate: { select: { id: true, name: true } } } },
 };
 
 /**
- * Turns a User row (loaded with userWithEstates) into the API shape. Never exposes the password hash.
+ * Expects a row loaded with userWithEstates. Leaves out the password hash.
  * @param {object} user
  */
 export function toUserResponse(user) {
@@ -30,7 +30,6 @@ export function toUserResponse(user) {
 const notFound = () => new AppError(404, 'NOT_FOUND', 'User not found');
 
 /**
- * Lists staff accounts.
  * @param {{ role?: string, estateId?: string, search?: string, page: number, pageSize: number }} query
  */
 export async function listUsers(query) {
@@ -62,8 +61,7 @@ export async function getUser(userId) {
 }
 
 /**
- * Creates a staff account without a password and returns it. The caller sends the
- * activation code.
+ * No password is set; the caller sends the activation code.
  * @param {{ fullName: string, email: string, phone?: string, role: string, estateIds: string[] }} input
  * @throws {AppError} 409 EMAIL_TAKEN, 400 UNKNOWN_ESTATE
  */
@@ -100,9 +98,8 @@ export async function createUser(input) {
 }
 
 /**
- * Updates a staff account. Deactivating also ends all of the person's sessions.
- * The email can only be corrected while the account is waiting for activation; the caller
- * then sends a new activation code to the new address.
+ * Deactivating ends all of the person's sessions. The email can only be corrected before
+ * activation; the caller then sends a new code to the new address.
  * @param {string} userId
  * @param {{ fullName?: string, phone?: string|null, email?: string, isActive?: boolean }} changes
  * @param {{ id: string }} actor the admin making the change

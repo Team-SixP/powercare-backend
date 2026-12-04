@@ -1,4 +1,3 @@
-// users controller: thin handlers for staff accounts (admin only).
 import { sendActivationCode } from '../auth/onboarding.service.js';
 import * as usersService from './users.service.js';
 

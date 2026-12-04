@@ -1,4 +1,3 @@
-// Notifications: react to the results of the other handlers.
 import { EVENTS } from '../../events/eventBus.js';
 import { isGroupable } from '../incidents/grouping.js';
 import { getAssignmentForEvent } from '../assignments/assignments.service.js';

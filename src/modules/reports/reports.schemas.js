@@ -1,4 +1,3 @@
-// reports schemas: Zod schemas for staff report listing, details, status and severity.
 import { z } from 'zod';
 import { FAULT_CATEGORIES, SEVERITIES, WORK_STATUSES, values } from '../../lib/choices.js';
 import { pageQuery } from '../../lib/pagination.js';

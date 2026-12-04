@@ -1,4 +1,3 @@
-// auth schemas: Zod schemas for login.
 import { z } from 'zod';
 
 const email = z.string().trim().toLowerCase().pipe(z.email('must be a valid email address'));

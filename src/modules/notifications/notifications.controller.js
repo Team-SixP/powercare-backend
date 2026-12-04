@@ -1,4 +1,3 @@
-// notifications controller: thin handlers for notifications and the live-update stream.
 import { AppError } from '../../lib/AppError.js';
 import { REFRESH_COOKIE } from '../auth/auth.controller.js';
 import { authenticateStream } from '../auth/auth.service.js';

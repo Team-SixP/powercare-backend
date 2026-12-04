@@ -1,4 +1,4 @@
-// Rate limiters. Errors go through the central handler so they use the standard error format.
+// Errors go through the central handler so they use the standard error format.
 import rateLimit from 'express-rate-limit';
 import { env } from '../config/env.js';
 import { AppError } from '../lib/AppError.js';

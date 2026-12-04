@@ -1,4 +1,4 @@
-// The AI triage contract (CLAUDE.md): the answer every triage provider must produce.
+// The answer every triage provider must produce (contract in CLAUDE.md).
 import { z } from 'zod';
 import { FAULT_CATEGORIES, SEVERITIES, values } from './choices.js';
 

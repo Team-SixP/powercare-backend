@@ -9,7 +9,6 @@ const clients = new Set();
 let lastId = 0;
 
 /**
- * Turns the response into an event stream for this user.
  * @param {import('express').Request} req
  * @param {import('express').Response} res
  * @param {{ user: { id: string, role: string }, estateIds: string[] | null }} who
@@ -49,7 +48,6 @@ function close(client) {
 export const streamCount = () => clients.size;
 
 /**
- * Sends an event to the matching streams.
  * @param {string} event e.g. 'incident.updated'
  * @param {unknown} data sent as JSON
  * @param {{ estateId?: string, userId?: string, roles?: string[] }} to
@@ -66,7 +64,7 @@ export function publish(event, data, { estateId, userId, roles } = {}) {
   }
 }
 
-/** Ends every stream (on shutdown, so the server can close). */
+/** Called on shutdown, otherwise open streams keep the server from closing. */
 export function closeAllStreams() {
   [...clients].forEach(close);
 }
