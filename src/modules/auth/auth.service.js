@@ -152,3 +152,22 @@ export async function getCurrentUser(userId) {
   if (!user || !user.isActive) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
   return toUserResponse(user);
 }
+
+/**
+ * Who is opening a live-update stream, from the refresh cookie (EventSource can't send an
+ * Authorization header). The token is checked but not rotated.
+ * @param {string | undefined} refreshToken raw value from the cookie
+ * @returns {Promise<{ id: string, role: string }>}
+ * @throws {AppError} 401 UNAUTHORIZED
+ */
+export async function authenticateStream(refreshToken) {
+  if (!refreshToken) throw invalidSession();
+  const stored = await prisma.refreshToken.findUnique({
+    where: { tokenHash: hashToken(refreshToken) },
+    include: { user: { select: { id: true, role: true, isActive: true } } },
+  });
+  if (!stored || stored.revokedAt || stored.expiresAt <= new Date() || !stored.user.isActive) {
+    throw invalidSession();
+  }
+  return { id: stored.user.id, role: stored.user.role };
+}

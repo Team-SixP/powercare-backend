@@ -1965,6 +1965,7 @@ paths:
         | `report.created` | `ReportSummary` | Staff of the estate |
         | `danger.flagged` | `ReportSummary` | Managers of the estate |
         | `incident.updated` | `IncidentSummary` | Staff of the estate (status board) |
+        | `incident.merged` | `{ incidentIds, intoIncidentId }` | Staff of the estate: remove these incidents from the board (merged into a grid outage) |
         | `assignment.created` | `Assignment` | The technician and managers |
         | `assignment.updated` | `Assignment` | The technician and managers (started, awaiting confirmation, confirmed, sent back) |
         | `recurrence.alert` | `RecurrenceAlert` | Managers of the estate |

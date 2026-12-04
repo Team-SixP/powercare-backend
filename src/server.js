@@ -5,6 +5,7 @@ import { logger } from './config/logger.js';
 import { prisma } from './config/prisma.js';
 import { buildApp } from './app.js';
 import { drainEventHandlers, registerEventHandlers } from './events/register.js';
+import { closeAllStreams } from './modules/notifications/realtime.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const DRAIN_TIMEOUT_MS = 5_000;
@@ -36,6 +37,8 @@ async function shutdown(reason, exitCode = 0) {
   forceExit.unref();
 
   try {
+    // Live-update streams never finish on their own; end them so the server can close.
+    closeAllStreams();
     // Stop accepting connections and wait for in-flight requests to finish.
     await new Promise((resolve, reject) => {
       server.close((err) =>
