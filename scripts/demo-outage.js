@@ -31,7 +31,11 @@ const results = await Promise.all(
     form.set('description', DESCRIPTIONS[i % DESCRIPTIONS.length]);
     const res = await fetch(`${apiBase}/api/v1/public/reports`, { method: 'POST', body: form });
     const body = await res.json().catch(() => ({}));
-    return { flat: unit.label, status: res.status, reference: body.data?.reference ?? body.error?.code };
+    return {
+      flat: unit.label,
+      status: res.status,
+      reference: body.data?.reference ?? body.error?.code,
+    };
   }),
 );
 console.table(results);
