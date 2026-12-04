@@ -318,6 +318,7 @@ export async function getIncident(user, incidentId) {
     affectedBuildings: [...buildings.values()],
     affectedUnits: [...units.values()],
     reports: i.reports.map(toReportSummary),
+    severityNote: i.severityNote,
     classifiedBy: i.classifiedBy,
     classifiedAt: i.classifiedAt,
     statusHistory: i.statusHistory.map((h) => ({
@@ -453,11 +454,14 @@ export async function updateStatus(user, incidentId, { status, note }) {
  * AI's suggestion on each report is left as it is.
  * @param {{ id: string, role: string }} user
  * @param {string} incidentId
- * @param {{ severity: string }} body
+ * @param {{ severity: string, note?: string }} body
  */
-export async function confirmSeverity(user, incidentId, { severity }) {
+export async function confirmSeverity(user, incidentId, { severity, note }) {
   const incident = await findVisible(user, incidentId);
-  await prisma.incident.update({ where: { id: incidentId }, data: { severity } });
+  await prisma.incident.update({
+    where: { id: incidentId },
+    data: { severity, severityNote: note ?? null },
+  });
   announce(incident);
   return getIncident(user, incidentId);
 }
