@@ -1,9 +1,15 @@
-// incidents service: grouping reports into incidents (report.created handler); listing, details,
-// type override and status changes come with the incident endpoints.
+// incidents service: grouping reports into incidents (report.created handler), and listing,
+// details, type override, status and severity for staff.
 import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
 import { runExclusive } from '../../lib/keyedQueue.js';
+import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
 import { formatIncidentRef } from '../../lib/references.js';
-import { getEstateSettings } from '../properties/properties.service.js';
+import { assertTransition } from '../../lib/statusMachine.js';
+import { EVENTS, eventBus } from '../../events/eventBus.js';
+import { assignmentInclude, toAssignmentResponse } from '../assignments/assignments.service.js';
+import { canSeeEstate, estateFilter, getEstateSettings } from '../properties/properties.service.js';
+import { reportSummaryInclude, toReportSummary } from '../reports/reports.service.js';
 import {
   incidentTitle,
   isGridOutage,
@@ -203,4 +209,244 @@ export async function groupReport(reportId) {
       };
     }, TX_OPTIONS),
   );
+}
+
+// ───────────────────────────── Staff endpoints ─────────────────────────────
+
+const notFound = () => new AppError(404, 'NOT_FOUND', 'Incident not found');
+const person = { select: { id: true, fullName: true } };
+
+const summaryInclude = {
+  building: { select: { id: true, name: true } },
+  _count: { select: { reports: { where: { isPotentiallyDangerous: true } } } },
+};
+
+/** The IncidentSummary shape of the API. */
+export function toIncidentSummary(i) {
+  return {
+    id: i.id,
+    reference: formatIncidentRef(i.number),
+    title: i.title,
+    type: i.type,
+    typeSource: i.typeSource,
+    status: i.status,
+    severity: i.severity,
+    estateId: i.estateId,
+    building: i.building,
+    reportCount: i.reportCount,
+    affectedUnitCount: i.affectedUnitCount,
+    hasDangerousReports: i._count.reports > 0,
+    firstReportedAt: i.firstReportedAt,
+    lastReportedAt: i.lastReportedAt,
+    resolvedAt: i.resolvedAt,
+  };
+}
+
+/**
+ * An incident as IncidentSummary, for live updates. No access check: callers filter by estate.
+ * @param {string} incidentId
+ */
+export async function getIncidentSummary(incidentId) {
+  const i = await prisma.incident.findUnique({
+    where: { id: incidentId },
+    include: summaryInclude,
+  });
+  return i && toIncidentSummary(i);
+}
+
+/**
+ * Incidents the user may see, most recently active first.
+ * @param {{ id: string, role: string }} user
+ * @param {{ estateId?: string, buildingId?: string, status?: string[], type?: string,
+ *   page: number, pageSize: number }} query
+ * @throws {AppError} 403 FORBIDDEN for an estate the user is not linked to
+ */
+export async function listIncidents(user, query) {
+  const where = {
+    ...(await estateFilter(user, query.estateId)),
+    ...(query.buildingId && { buildingId: query.buildingId }),
+    ...(query.status && { status: { in: query.status } }),
+    ...(query.type && { type: query.type }),
+  };
+  const [rows, total] = await prisma.$transaction([
+    prisma.incident.findMany({
+      where,
+      include: summaryInclude,
+      orderBy: [{ lastReportedAt: 'desc' }, { number: 'desc' }],
+      ...toSkipTake(query),
+    }),
+    prisma.incident.count({ where }),
+  ]);
+  return { data: rows.map(toIncidentSummary), meta: toPageMeta(query, total) };
+}
+
+/** Loads an incident the user may see. */
+async function findVisible(user, incidentId) {
+  const incident = await prisma.incident.findUnique({ where: { id: incidentId } });
+  if (!incident || !(await canSeeEstate(user, incident.estateId))) throw notFound();
+  return incident;
+}
+
+/**
+ * Full incident: linked reports, affected buildings and flats, jobs and history.
+ * @param {{ id: string, role: string }} user
+ * @param {string} incidentId
+ * @throws {AppError} 404 NOT_FOUND (also when the incident is in another estate)
+ */
+export async function getIncident(user, incidentId) {
+  await findVisible(user, incidentId);
+  const i = await prisma.incident.findUnique({
+    where: { id: incidentId },
+    include: {
+      ...summaryInclude,
+      classifiedBy: person,
+      reports: { include: reportSummaryInclude, orderBy: { createdAt: 'asc' } },
+      statusHistory: { include: { changedBy: person }, orderBy: { createdAt: 'asc' } },
+      assignments: { include: assignmentInclude, orderBy: { assignedAt: 'asc' } },
+    },
+  });
+  const buildings = new Map();
+  const units = new Map();
+  for (const r of i.reports) {
+    buildings.set(r.buildingId, { id: r.buildingId, name: r.building.name });
+    if (r.unitId) {
+      units.set(r.unitId, { id: r.unitId, label: r.unit.label, buildingName: r.building.name });
+    }
+  }
+  return {
+    ...toIncidentSummary(i),
+    affectedBuildings: [...buildings.values()],
+    affectedUnits: [...units.values()],
+    reports: i.reports.map(toReportSummary),
+    classifiedBy: i.classifiedBy,
+    classifiedAt: i.classifiedAt,
+    statusHistory: i.statusHistory.map((h) => ({
+      fromStatus: h.fromStatus,
+      toStatus: h.toStatus,
+      changedBy: h.changedBy,
+      note: h.note,
+      createdAt: h.createdAt,
+    })),
+    assignments: i.assignments.map(toAssignmentResponse),
+  };
+}
+
+const announce = (incident) =>
+  eventBus.emit(EVENTS.INCIDENT_UPDATED, {
+    incidentId: incident.id,
+    estateId: incident.estateId,
+    created: false,
+    typeChange: null,
+    mergedIncidentIds: [],
+  });
+
+/**
+ * A manager corrects the incident type. typeSource becomes MANAGER, so grouping never changes
+ * it again. The title follows the new type.
+ * @param {{ id: string, role: string }} user
+ * @param {string} incidentId
+ * @param {{ type: string }} body
+ */
+export async function overrideType(user, incidentId, { type }) {
+  const incident = await findVisible(user, incidentId);
+  const sample = await prisma.report.findFirst({
+    where: { incidentId },
+    orderBy: { createdAt: 'asc' },
+    select: { category: true, unit: { select: { label: true } } },
+  });
+  const place = await prisma.incident.findUnique({
+    where: { id: incidentId },
+    select: { estate: { select: { name: true } }, building: { select: { name: true } } },
+  });
+  const title = incidentTitle(type, {
+    category: sample?.category,
+    buildingName: place.building?.name,
+    unitLabel: incident.affectedUnitCount === 1 ? sample?.unit?.label : null,
+    estateName: place.estate.name,
+  });
+  await prisma.incident.update({
+    where: { id: incidentId },
+    data: {
+      type,
+      title,
+      typeSource: 'MANAGER',
+      classifiedById: user.id,
+      classifiedAt: new Date(),
+    },
+  });
+  announce(incident);
+  return getIncident(user, incidentId);
+}
+
+/**
+ * Moves an incident one step along REPORTED → ASSIGNED → IN_PROGRESS → RESOLVED. Its reports
+ * follow, each with a history entry; RESOLVED also sets resolvedAt on all of them.
+ * @param {{ id: string, role: string }} user
+ * @param {string} incidentId
+ * @param {{ status: string, note?: string }} body
+ * @throws {AppError} 409 INVALID_STATUS_TRANSITION
+ */
+export async function updateStatus(user, incidentId, { status, note }) {
+  const incident = await findVisible(user, incidentId);
+  assertTransition(incident.status, status);
+  const now = new Date();
+  const resolvedAt = status === 'RESOLVED' ? now : null;
+
+  await prisma.$transaction(async (tx) => {
+    // Compare-and-set: two managers clicking at once can't both move it.
+    const { count } = await tx.incident.updateMany({
+      where: { id: incidentId, status: incident.status },
+      data: { status, resolvedAt },
+    });
+    if (count === 0) {
+      throw new AppError(
+        409,
+        'INVALID_STATUS_TRANSITION',
+        'The status just changed; reload and try again',
+      );
+    }
+    await tx.statusHistory.create({
+      data: {
+        incidentId,
+        fromStatus: incident.status,
+        toStatus: status,
+        changedById: user.id,
+        note,
+      },
+    });
+    const reports = await tx.report.findMany({
+      where: { incidentId, status: { not: status } },
+      select: { id: true, status: true },
+    });
+    if (reports.length === 0) return;
+    await tx.report.updateMany({
+      where: { id: { in: reports.map((r) => r.id) } },
+      data: { status, resolvedAt },
+    });
+    await tx.statusHistory.createMany({
+      data: reports.map((r) => ({
+        reportId: r.id,
+        fromStatus: r.status,
+        toStatus: status,
+        changedById: user.id,
+        note: `Via ${formatIncidentRef(incident.number)}`,
+      })),
+    });
+  });
+  announce(incident);
+  return getIncident(user, incidentId);
+}
+
+/**
+ * A manager or technician confirms the incident's severity. This is the human decision; the
+ * AI's suggestion on each report is left as it is.
+ * @param {{ id: string, role: string }} user
+ * @param {string} incidentId
+ * @param {{ severity: string }} body
+ */
+export async function confirmSeverity(user, incidentId, { severity }) {
+  const incident = await findVisible(user, incidentId);
+  await prisma.incident.update({ where: { id: incidentId }, data: { severity } });
+  announce(incident);
+  return getIncident(user, incidentId);
 }

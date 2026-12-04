@@ -5,7 +5,10 @@ import { eventBus } from './eventBus.js';
 import { registerIncidentEvents } from '../modules/incidents/incidents.events.js';
 import { registerTriageEvents } from '../modules/triage/triage.events.js';
 import { registerRecurrenceEvents } from '../modules/recurrence/recurrence.events.js';
-import { registerNotificationEvents } from '../modules/notifications/notifications.events.js';
+import {
+  registerNotificationEvents,
+  registerRealtimeEvents,
+} from '../modules/notifications/notifications.events.js';
 
 /** In-flight handler runs, so shutdown can wait for them. */
 const inFlight = new Set();
@@ -42,6 +45,7 @@ export function registerEventHandlers() {
   registerTriageEvents(on);
   registerRecurrenceEvents(on);
   registerNotificationEvents(on);
+  registerRealtimeEvents(on);
 }
 
 /**
