@@ -1864,6 +1864,10 @@ paths:
       tags: [Recurrence alerts]
       operationId: updateRecurrenceAlert
       summary: Acknowledge, schedule an inspection or close (manager, admin)
+      description: |
+        Alerts only move forward (OPEN → ACKNOWLEDGED → INSPECTION_SCHEDULED → CLOSED; steps may be
+        skipped), otherwise `409 INVALID_STATUS_TRANSITION`. The first move records `acknowledgedBy`.
+        If the fault repeats after CLOSED, a new OPEN alert is created.
       requestBody:
         required: true
         content:
@@ -3225,6 +3229,11 @@ components:
               format: date-time
               nullable: true
               example: null
+            severityNote:
+              type: string
+              nullable: true
+              description: The note given with the confirmed severity
+              example: Burn marks on the socket; isolated the circuit.
             statusHistory:
               type: array
               items:
@@ -3442,6 +3451,11 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/ReportSummary'
+            severityNote:
+              type: string
+              nullable: true
+              description: The note given with the confirmed severity
+              example: Burn marks on the socket; isolated the circuit.
             classifiedBy:
               $ref: '#/components/schemas/PersonRef'
             classifiedAt:
@@ -3709,7 +3723,16 @@ components:
           format: date-time
           nullable: true
           example: null
+        note:
+          type: string
+          nullable: true
+          description: The manager's latest note (e.g. when the inspection is)
+          example: null
         createdAt:
+          type: string
+          format: date-time
+          example: '2026-12-02T18:45:02Z'
+        updatedAt:
           type: string
           format: date-time
           example: '2026-12-02T18:45:02Z'

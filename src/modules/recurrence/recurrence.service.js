@@ -1,8 +1,11 @@
-// recurrence service: detects flats whose same fault keeps coming back (report.created handler).
-// Listing and updating alerts come with the recurrence endpoints.
+// recurrence service: detects flats whose same fault keeps coming back (report.created handler),
+// and lets managers work through the alerts.
 import { prisma } from '../../config/prisma.js';
+import { AppError } from '../../lib/AppError.js';
+import { toPageMeta, toSkipTake } from '../../lib/pagination.js';
+import { EVENTS, eventBus } from '../../events/eventBus.js';
 import { runExclusive } from '../../lib/keyedQueue.js';
-import { getEstateSettings } from '../properties/properties.service.js';
+import { canSeeEstate, estateFilter, getEstateSettings } from '../properties/properties.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 };
@@ -66,6 +69,11 @@ export async function checkRecurrence(reportId) {
   );
 }
 
+const alertInclude = {
+  unit: { include: { building: { select: { name: true, estateId: true } } } },
+  acknowledgedBy: { select: { id: true, fullName: true } },
+};
+
 /** The RecurrenceAlert shape of the API (alert loaded with unit.building and acknowledgedBy). */
 export function toRecurrenceAlert(a) {
   return {
@@ -80,6 +88,8 @@ export function toRecurrenceAlert(a) {
     status: a.status,
     acknowledgedBy: a.acknowledgedBy,
     acknowledgedAt: a.acknowledgedAt,
+    note: a.note,
+    updatedAt: a.updatedAt,
     createdAt: a.createdAt,
   };
 }
@@ -91,10 +101,88 @@ export function toRecurrenceAlert(a) {
 export async function getRecurrenceAlert(alertId) {
   const a = await prisma.recurrenceAlert.findUnique({
     where: { id: alertId },
-    include: {
-      unit: { include: { building: { select: { name: true } } } },
-      acknowledgedBy: { select: { id: true, fullName: true } },
-    },
+    include: alertInclude,
   });
   return a && toRecurrenceAlert(a);
+}
+
+// ───────────────────────────── Staff endpoints ─────────────────────────────
+
+// Alerts only move forward: OPEN → ACKNOWLEDGED → INSPECTION_SCHEDULED → CLOSED (steps may be skipped).
+const ALERT_ORDER = ['OPEN', 'ACKNOWLEDGED', 'INSPECTION_SCHEDULED', 'CLOSED'];
+
+/**
+ * Alerts in the estates the user may see, most recent repeat first.
+ * @param {{ id: string, role: string }} user manager or admin
+ * @param {{ estateId?: string, status?: string, page: number, pageSize: number }} query
+ *   status defaults to OPEN
+ */
+export async function listRecurrenceAlerts(user, query) {
+  const scope = await estateFilter(user, query.estateId);
+  const where = {
+    status: query.status ?? 'OPEN',
+    ...(scope.estateId && { unit: { building: { estateId: scope.estateId } } }),
+  };
+  const [rows, total] = await prisma.$transaction([
+    prisma.recurrenceAlert.findMany({
+      where,
+      include: alertInclude,
+      orderBy: { lastOccurrenceAt: 'desc' },
+      ...toSkipTake(query),
+    }),
+    prisma.recurrenceAlert.count({ where }),
+  ]);
+  return { data: rows.map(toRecurrenceAlert), meta: toPageMeta(query, total) };
+}
+
+/**
+ * A manager acknowledges an alert, schedules an inspection or closes it, optionally with a note.
+ * The first move away from OPEN records who acknowledged it.
+ * @param {{ id: string, role: string }} user manager or admin
+ * @param {string} alertId
+ * @param {{ status: 'ACKNOWLEDGED'|'INSPECTION_SCHEDULED'|'CLOSED', note?: string }} body
+ * @throws {AppError} 404 NOT_FOUND, 409 INVALID_STATUS_TRANSITION
+ */
+export async function updateRecurrenceAlert(user, alertId, { status, note }) {
+  const alert = await prisma.recurrenceAlert.findUnique({
+    where: { id: alertId },
+    include: alertInclude,
+  });
+  const estateId = alert?.unit.building.estateId;
+  if (!alert || !(await canSeeEstate(user, estateId))) {
+    throw new AppError(404, 'NOT_FOUND', 'Alert not found');
+  }
+  if (ALERT_ORDER.indexOf(status) <= ALERT_ORDER.indexOf(alert.status)) {
+    throw new AppError(
+      409,
+      'INVALID_STATUS_TRANSITION',
+      `Cannot move from ${alert.status} to ${status}`,
+    );
+  }
+  const firstAck = alert.status === 'OPEN';
+  // Compare-and-set so two managers can't both move it.
+  const { count } = await prisma.recurrenceAlert.updateMany({
+    where: { id: alertId, status: alert.status },
+    data: {
+      status,
+      ...(note !== undefined && { note }),
+      ...(firstAck && { acknowledgedById: user.id, acknowledgedAt: new Date() }),
+    },
+  });
+  if (count === 0) {
+    throw new AppError(
+      409,
+      'INVALID_STATUS_TRANSITION',
+      'The alert just changed; reload and try again',
+    );
+  }
+  eventBus.emit(EVENTS.RECURRENCE_ALERT, {
+    alertId,
+    estateId,
+    unitId: alert.unitId,
+    category: alert.category,
+    occurrenceCount: alert.occurrenceCount,
+    created: false,
+  });
+  return getRecurrenceAlert(alertId);
 }
