@@ -56,10 +56,18 @@ const schema = z.object({
   CLOUDINARY_API_KEY: required,
   CLOUDINARY_API_SECRET: required,
 
-  // AI triage
-  TRIAGE_URL: z.url('must be a full URL, e.g. http://localhost:5001'),
-  TRIAGE_API_KEY: required,
+  // AI triage. "cloudflare": Cloudflare Workers AI (needs CLOUDFLARE_ACCOUNT_ID and
+  // CLOUDFLARE_AI_TOKEN). "http": a service that implements the triage contract at TRIAGE_URL
+  // (the mock locally, needs TRIAGE_API_KEY).
+  TRIAGE_PROVIDER: z.enum(['http', 'cloudflare']).default('http'),
+  TRIAGE_URL: optional(z.url('must be a full URL, e.g. http://localhost:5001')),
+  TRIAGE_API_KEY: optional(required),
   TRIAGE_TIMEOUT_MS: positiveInt(5000),
+  CLOUDFLARE_ACCOUNT_ID: optional(
+    required.regex(/^[a-f0-9]{32}$/, 'must be the 32-character account id'),
+  ),
+  CLOUDFLARE_AI_TOKEN: optional(required),
+  CLOUDFLARE_AI_MODEL: required.default('@cf/meta/llama-4-scout-17b-16e-instruct'),
 
   // Mock triage service (local dev only)
   MOCK_TRIAGE_PORT: positiveInt(5001),
@@ -86,7 +94,24 @@ const schema = z.object({
   ),
 });
 
-const parsed = schema.safeParse(process.env);
+// Each triage provider needs its own settings.
+const withTriageRules = schema.superRefine((v, ctx) => {
+  const needs =
+    v.TRIAGE_PROVIDER === 'cloudflare'
+      ? ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_AI_TOKEN']
+      : ['TRIAGE_URL', 'TRIAGE_API_KEY'];
+  for (const name of needs) {
+    if (!v[name]) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [name],
+        message: `is required when TRIAGE_PROVIDER=${v.TRIAGE_PROVIDER}`,
+      });
+    }
+  }
+});
+
+const parsed = withTriageRules.safeParse(process.env);
 
 if (!parsed.success) {
   const problems = parsed.error.issues.map((issue) => {
