@@ -72,7 +72,7 @@ describeDb('analytics summary', () => {
     await resolveAfter(s1, 4);
     await resolveAfter(s2, 8);
     // Flat A2: one dangerous fault, still open.
-    await createReport({
+    const dangerousReport = await createReport({
       building: A,
       unit: A.units[1],
       category: 'SPARKS_OR_SMOKE',
@@ -84,6 +84,26 @@ describeDb('analytics summary', () => {
     const o2 = await createReport({ building: B, unit: B.units[1] });
     await groupReport(o1.id);
     await groupReport(o2.id);
+    // Jobs: the Block B outage is being worked on; the A2 fault is done, waiting for the manager.
+    const outage = await prisma.incident.findFirstOrThrow({ where: { estateId: estate.id } });
+    await prisma.assignment.create({
+      data: {
+        incidentId: outage.id,
+        technicianId: tech.id,
+        assignedById: manager.id,
+        startedAt: now,
+      },
+    });
+    await prisma.assignment.create({
+      data: {
+        reportId: dangerousReport.id,
+        technicianId: tech.id,
+        assignedById: manager.id,
+        startedAt: daysAgo(1, now),
+        completedAt: now,
+        workDone: 'Replaced the burnt socket',
+      },
+    });
     // Outside the default 30 days.
     await createReport({ building: A, unit: A.units[2], createdAt: daysAgo(45, now) });
     await prisma.recurrenceAlert.create({
@@ -116,6 +136,8 @@ describeDb('analytics summary', () => {
       openIncidents: 1,
       dangerousOpen: 1,
       openRecurrenceAlerts: 1,
+      jobsInProgress: 1,
+      jobsAwaitingConfirmation: 1,
     });
     expect(d.averageResolutionHours).toBe(6);
     expect(d.byCategory).toEqual([
@@ -139,6 +161,44 @@ describeDb('analytics summary', () => {
     expect(d.reportsPerDay.at(-1).count).toBe(2);
   });
 
+  it('shows every building on the status board, with what is open there now', async () => {
+    const res = await call(`/analytics/summary?estateId=${estate.id}`, manager);
+
+    expect(res.body.data.buildings).toEqual([
+      {
+        buildingId: A.id,
+        buildingName: 'Block A',
+        openReports: 3, // socket A1, sparks A2 and the 45-day-old outage in A3
+        affectedUnits: 3,
+        dangerousOpen: 1,
+        openIncidents: 0,
+        hasOutage: true,
+        openByCategory: [
+          { category: 'NO_POWER', count: 1 },
+          { category: 'SOCKET', count: 1 },
+          { category: 'SPARKS_OR_SMOKE', count: 1 },
+        ],
+      },
+      {
+        buildingId: B.id,
+        buildingName: 'Block B',
+        openReports: 2,
+        affectedUnits: 2,
+        dangerousOpen: 0,
+        openIncidents: 1,
+        hasOutage: true,
+        openByCategory: [{ category: 'NO_POWER', count: 2 }],
+      },
+      expect.objectContaining({
+        buildingName: 'Block C',
+        openReports: 0,
+        affectedUnits: 0,
+        hasOutage: false,
+        openByCategory: [],
+      }),
+    ]);
+  });
+
   it('narrows to a chosen period', async () => {
     const from = daysAgo(4, now).toISOString();
     const to = daysAgo(2, now).toISOString();
@@ -160,6 +220,12 @@ describeDb('analytics summary', () => {
       byCategory: [],
       hotspots: [],
     });
+    expect(quiet.body.data.totals).toMatchObject({
+      jobsInProgress: 0,
+      jobsAwaitingConfirmation: 0,
+    });
+    expect(quiet.body.data.buildings).toHaveLength(3);
+    expect(quiet.body.data.buildings.every((b) => b.openReports === 0)).toBe(true);
 
     expect((await call(`/analytics/summary?estateId=${estate.id}`, otherManager)).status).toBe(403);
     expect((await call(`/analytics/summary?estateId=${estate.id}`, tech)).status).toBe(403);
