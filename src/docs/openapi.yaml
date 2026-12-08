@@ -32,8 +32,8 @@ info:
       | `/activate?email=…` | Activation code screen for new staff. Prefill the email. |
       | `/reset-password?email=…` | Reset code screen. Prefill the email. |
 
-      QR images only work once the backend knows the frontend address (`APP_URL`); until then they
-      return `503 QR_NOT_CONFIGURED`.
+      QR images open the frontend that downloaded them (if it's on the allowlist), so codes
+      fetched from `localhost` open your local app. Otherwise they open `APP_URL`.
     - **The server sleeps when idle.** It's on Render's free plan, so after about 15 minutes without
       traffic the first request can take up to a minute. Show a loading state rather than timing out early.
     - **Rate limits, per IP, per 15 minutes:** 300 requests overall, 20 on the public (QR) routes, 10
@@ -218,7 +218,7 @@ info:
     | 429 | RATE_LIMITED | Too many requests: wait `Retry-After` seconds |
     | 500 | INTERNAL_ERROR | Our bug. Quote the `X-Request-Id` header when reporting it. |
     | 503 | DB_UNAVAILABLE | Database unreachable |
-    | 503 | QR_NOT_CONFIGURED | QR images need `APP_URL` set on the server |
+    | 503 | QR_NOT_CONFIGURED | QR image asked for outside an allowed frontend while `APP_URL` is not set |
 
     </details>
 servers:
@@ -1113,7 +1113,7 @@ paths:
       tags: [Buildings & units]
       operationId: getBuildingQrCode
       summary: Printable QR code for a building (common areas)
-      description: PNG (600 px) or SVG. The code opens `{APP_URL}/report/{qrToken}`. `503 QR_NOT_CONFIGURED` until APP_URL is set.
+      description: PNG (600 px) or SVG. The code opens `{frontend}/report/{qrToken}`, where the frontend is the allowed origin that fetched the image, else `APP_URL`. `503 QR_NOT_CONFIGURED` when neither is known.
       parameters:
         - $ref: '#/components/parameters/QrFormat'
       responses:
@@ -1130,7 +1130,7 @@ paths:
       tags: [Buildings & units]
       operationId: getUnitQrCode
       summary: Printable QR code for a flat
-      description: PNG (600 px) or SVG. The code opens `{APP_URL}/report/{qrToken}`. `503 QR_NOT_CONFIGURED` until APP_URL is set.
+      description: PNG (600 px) or SVG. The code opens `{frontend}/report/{qrToken}`, where the frontend is the allowed origin that fetched the image, else `APP_URL`. `503 QR_NOT_CONFIGURED` when neither is known.
       parameters:
         - $ref: '#/components/parameters/QrFormat'
       responses:

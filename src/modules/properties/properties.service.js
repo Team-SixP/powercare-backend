@@ -409,8 +409,19 @@ const slug = (...parts) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 
-async function renderQr(qrToken, format, name) {
-  const url = reportUrlFor(qrToken);
+/**
+ * Where a printed QR code should send people: the frontend asking for the image, when it is on
+ * the CORS allowlist (so a developer on localhost gets codes that open their own app), otherwise
+ * APP_URL.
+ * @param {string | undefined} origin the request's Origin header
+ * @returns {string | null}
+ */
+export function qrAppUrl(origin, allowed = env.CORS_ORIGINS, appUrl = env.APP_URL) {
+  return origin && allowed.includes(origin) ? origin : (appUrl ?? null);
+}
+
+async function renderQr(qrToken, format, name, appUrl) {
+  const url = reportUrlFor(qrToken, appUrl);
   if (!url) {
     throw new AppError(
       503,
@@ -434,21 +445,24 @@ async function renderQr(qrToken, format, name) {
  * @param {{ id: string, role: string }} user
  * @param {string} buildingId
  * @param {'png'|'svg'} format
+ * @param {string | null} [appUrl] frontend the code opens (see qrAppUrl)
  */
-export async function getBuildingQr(user, buildingId, format) {
+export async function getBuildingQr(user, buildingId, format, appUrl = env.APP_URL) {
   const building = await findVisibleBuilding(user, buildingId);
-  return renderQr(building.qrToken, format, `${building.estate.name} ${building.name} common area`);
+  const name = `${building.estate.name} ${building.name} common area`;
+  return renderQr(building.qrToken, format, name, appUrl);
 }
 
 /**
  * @param {{ id: string, role: string }} user
  * @param {string} unitId
  * @param {'png'|'svg'} format
+ * @param {string | null} [appUrl] frontend the code opens (see qrAppUrl)
  */
-export async function getUnitQr(user, unitId, format) {
+export async function getUnitQr(user, unitId, format, appUrl = env.APP_URL) {
   const unit = await findVisibleUnit(user, unitId);
   const name = `${unit.building.estate.name} ${unit.building.name} ${unit.label}`;
-  return renderQr(unit.qrToken, format, name);
+  return renderQr(unit.qrToken, format, name, appUrl);
 }
 
 // ───────────────────────────── Flat history ─────────────────────────────
