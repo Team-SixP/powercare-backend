@@ -1,12 +1,9 @@
 import { z } from 'zod';
 import { pageQuery } from '../../lib/pagination.js';
+import { phoneField as phone } from '../../lib/phone.js';
 
 const staffRole = z.enum(['ADMIN', 'MANAGER', 'TECHNICIAN']);
 const fullName = z.string().trim().min(2, 'must be at least 2 characters').max(100);
-const phone = z
-  .string()
-  .transform((input) => input.replace(/[\s()-]/g, ''))
-  .pipe(z.string().regex(/^\+?\d{10,15}$/, 'must be a phone number, e.g. 08031234567'));
 
 export const userIdParams = z.object({ userId: z.uuid('must be a valid id') });
 

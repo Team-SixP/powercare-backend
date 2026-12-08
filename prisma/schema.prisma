@@ -106,7 +106,7 @@ model User {
   id              String    @id @default(uuid())
   fullName        String
   email           String    @unique
-  phone           String?
+  phone           String?   @unique // +234…, staff can log in with it
   passwordHash    String? // null until the person activates the account and sets a password
   role            Role
   isActive        Boolean   @default(true)

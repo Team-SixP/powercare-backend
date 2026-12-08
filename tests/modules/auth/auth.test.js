@@ -99,6 +99,57 @@ describe('POST /api/v1/auth/login', () => {
     expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 
+  it('logs in with a phone number in any common format', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...manager, phone: '+2348031234567' });
+
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: '0803 123 4567', password: PASSWORD });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { phone: '+2348031234567' } }),
+    );
+  });
+
+  it('logs in with an email sent as identifier', async () => {
+    prisma.user.findUnique.mockResolvedValue(manager);
+
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'Manager@PowerCare.test', password: PASSWORD });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { email: 'manager@powercare.test' } }),
+    );
+  });
+
+  it('gives the same answer for an unknown phone number', async () => {
+    prisma.user.findUnique.mockResolvedValue(null);
+
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: '08099999999', password: PASSWORD });
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
+  });
+
+  it.each([
+    [{ identifier: '12345', password: PASSWORD }, 'identifier'],
+    [{ identifier: 'not-an-email@', password: PASSWORD }, 'identifier'],
+    [{ email: 'nonsense', password: PASSWORD }, 'email'],
+    [{ password: PASSWORD }, 'identifier'],
+  ])('rejects %j as a validation error on %s', async (body, path) => {
+    const res = await request(app).post('/api/v1/auth/login').send(body);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('VALIDATION_ERROR');
+    expect(res.body.error.details).toEqual([expect.objectContaining({ path })]);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
   it('refuses a deactivated account', async () => {
     prisma.user.findUnique.mockResolvedValue({ ...manager, isActive: false });
 

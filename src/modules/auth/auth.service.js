@@ -9,11 +9,11 @@ import { toUserResponse, userWithEstates } from '../users/users.service.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const BCRYPT_ROUNDS = env.NODE_ENV === 'test' ? 4 : 12;
 
-// Compared against when the email is unknown, so both cases take the same time.
+// Compared against when the account is unknown, so both cases take the same time.
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', BCRYPT_ROUNDS);
 
 const invalidCredentials = () =>
-  new AppError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect');
+  new AppError(401, 'INVALID_CREDENTIALS', 'Email, phone number or password is incorrect');
 const invalidSession = () => new AppError(401, 'UNAUTHORIZED', 'Session expired, please log in');
 
 /**
@@ -39,14 +39,15 @@ function session(user, refreshToken) {
 }
 
 /**
- * @param {{ email: string, password: string }} credentials email already lower-cased
+ * @param {{ account: { email: string } | { phone: string }, password: string }} credentials
+ *   account from loginBody: a lower-cased email or a +234… phone number
  * @returns {Promise<{ accessToken: string, expiresIn: number, refreshToken: string, user: object }>}
  * @throws {AppError} 401 INVALID_CREDENTIALS, 403 ACCOUNT_DISABLED
  */
-export async function login({ email, password }) {
-  const user = await prisma.user.findUnique({ where: { email }, include: userWithEstates });
+export async function login({ account, password }) {
+  const user = await prisma.user.findUnique({ where: account, include: userWithEstates });
   // A pending account (no password yet) fails here too, with the same answer as a wrong
-  // password, so login can't be used to find out which emails are staff accounts.
+  // password, so login can't be used to find out which emails or numbers are staff accounts.
   const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !passwordOk) throw invalidCredentials();
   if (!user.isActive)
