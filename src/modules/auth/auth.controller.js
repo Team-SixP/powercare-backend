@@ -52,7 +52,7 @@ export async function resendCode(req, res) {
 }
 
 export async function forgotPassword(req, res) {
-  await onboarding.forgotPassword(req.validated.body.email);
+  await onboarding.forgotPassword(req.validated.body.account);
   res.status(204).end();
 }
 
