@@ -28,6 +28,27 @@ export function toUserResponse(user) {
 }
 
 const notFound = () => new AppError(404, 'NOT_FOUND', 'User not found');
+const emailTaken = () =>
+  new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+// Phone numbers are unique because staff can log in with them.
+const phoneTaken = () =>
+  new AppError(409, 'PHONE_TAKEN', 'An account with this phone number already exists');
+
+/** Turns a unique-constraint clash (two admins saving at once) into the right 409. */
+function uniqueClash(err) {
+  if (err?.code !== 'P2002') return err;
+  return String(err.meta?.target ?? '').includes('phone') ? phoneTaken() : emailTaken();
+}
+
+/**
+ * @param {string | null | undefined} phone already normalised
+ * @param {string} [exceptUserId] the account being edited
+ */
+async function assertPhoneFree(phone, exceptUserId) {
+  if (!phone) return;
+  const owner = await prisma.user.findUnique({ where: { phone }, select: { id: true } });
+  if (owner && owner.id !== exceptUserId) throw phoneTaken();
+}
 
 /**
  * @param {{ role?: string, estateId?: string, search?: string, page: number, pageSize: number }} query
@@ -63,7 +84,7 @@ export async function getUser(userId) {
 /**
  * No password is set; the caller sends the activation code.
  * @param {{ fullName: string, email: string, phone?: string, role: string, estateIds: string[] }} input
- * @throws {AppError} 409 EMAIL_TAKEN, 400 UNKNOWN_ESTATE
+ * @throws {AppError} 409 EMAIL_TAKEN, 409 PHONE_TAKEN, 400 UNKNOWN_ESTATE
  */
 export async function createUser(input) {
   const estateIds = input.role === 'ADMIN' ? [] : [...new Set(input.estateIds)];
@@ -74,7 +95,8 @@ export async function createUser(input) {
     }
   }
   const taken = await prisma.user.findUnique({ where: { email: input.email } });
-  if (taken) throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+  if (taken) throw emailTaken();
+  await assertPhoneFree(input.phone);
 
   try {
     return await prisma.user.create({
@@ -89,11 +111,7 @@ export async function createUser(input) {
       include: userWithEstates,
     });
   } catch (err) {
-    // Two admins creating the same email at once.
-    if (err?.code === 'P2002') {
-      throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
-    }
-    throw err;
+    throw uniqueClash(err);
   }
 }
 
@@ -104,7 +122,8 @@ export async function createUser(input) {
  * @param {{ fullName?: string, phone?: string|null, email?: string, isActive?: boolean }} changes
  * @param {{ id: string }} actor the admin making the change
  * @returns {Promise<{ user: object, emailChanged: boolean }>} user is the raw row
- * @throws {AppError} 404 NOT_FOUND, 409 CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED, EMAIL_TAKEN
+ * @throws {AppError} 404 NOT_FOUND, 409 CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED, EMAIL_TAKEN,
+ *   PHONE_TAKEN
  */
 export async function updateUser(userId, changes, actor) {
   if (changes.isActive === false && userId === actor.id) {
@@ -125,8 +144,11 @@ export async function updateUser(userId, changes, actor) {
       );
     }
     const taken = await prisma.user.findUnique({ where: { email: changes.email } });
-    if (taken) throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
+    if (taken) throw emailTaken();
     updates.emailVerifiedAt = null;
+  }
+  if (changes.phone !== undefined && changes.phone !== existing.phone) {
+    await assertPhoneFree(changes.phone, userId);
   }
 
   try {
@@ -146,9 +168,6 @@ export async function updateUser(userId, changes, actor) {
     });
     return { user, emailChanged };
   } catch (err) {
-    if (err?.code === 'P2002') {
-      throw new AppError(409, 'EMAIL_TAKEN', 'An account with this email already exists');
-    }
-    throw err;
+    throw uniqueClash(err);
   }
 }

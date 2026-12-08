@@ -89,6 +89,65 @@ describe('POST /api/v1/users', () => {
     expect(sendMail.mock.calls[0][0].text).toMatch(/code is: \d{6}/);
   });
 
+  it('stores the phone number as +234…', async () => {
+    prisma.estate.count.mockResolvedValue(1);
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create.mockResolvedValue(row({ phone: '+2348059876543' }));
+
+    const res = await request(app)
+      .post('/api/v1/users')
+      .set('Authorization', asRole('ADMIN'))
+      .send({ ...body, phone: '0805 987 6543' });
+
+    expect(res.status).toBe(201);
+    expect(prisma.user.create.mock.calls[0][0].data.phone).toBe('+2348059876543');
+  });
+
+  it('rejects a phone number that is not a Nigerian mobile', async () => {
+    const res = await request(app)
+      .post('/api/v1/users')
+      .set('Authorization', asRole('ADMIN'))
+      .send({ ...body, phone: '12345' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.details).toEqual([expect.objectContaining({ path: 'phone' })]);
+  });
+
+  it('rejects a phone number another account already uses', async () => {
+    prisma.estate.count.mockResolvedValue(1);
+    prisma.user.findUnique
+      .mockResolvedValueOnce(null) // email is free
+      .mockResolvedValueOnce({ id: 'someone-else' }); // phone is not
+
+    const res = await request(app)
+      .post('/api/v1/users')
+      .set('Authorization', asRole('ADMIN'))
+      .send({ ...body, phone: '08059876543' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PHONE_TAKEN');
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it('answers PHONE_TAKEN when two admins save the same number at once', async () => {
+    prisma.estate.count.mockResolvedValue(1);
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create.mockRejectedValue(
+      Object.assign(new Error('Unique constraint failed'), {
+        code: 'P2002',
+        meta: { target: ['phone'] },
+      }),
+    );
+
+    const res = await request(app)
+      .post('/api/v1/users')
+      .set('Authorization', asRole('ADMIN'))
+      .send({ ...body, phone: '08059876543' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PHONE_TAKEN');
+  });
+
   it('still creates the account when the email fails, and says so', async () => {
     prisma.estate.count.mockResolvedValue(1);
     prisma.user.findUnique.mockResolvedValue(null);
@@ -230,6 +289,34 @@ describe('PATCH /api/v1/users/:userId', () => {
 
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('EMAIL_TAKEN');
+  });
+
+  it('rejects a new phone number another account already uses', async () => {
+    prisma.user.findUnique
+      .mockResolvedValueOnce(row()) // the account
+      .mockResolvedValueOnce({ id: 'someone-else' }); // owner of the number
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ phone: '08059876543' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PHONE_TAKEN');
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('lets an account keep its own phone number', async () => {
+    prisma.user.findUnique.mockResolvedValue(row({ phone: '+2348059876543' }));
+    prisma.user.update.mockResolvedValue(row({ phone: '+2348059876543', fullName: 'Chidi E.' }));
+
+    const res = await request(app)
+      .patch(`/api/v1/users/${row().id}`)
+      .set('Authorization', asRole('ADMIN'))
+      .send({ phone: '0805 987 6543', fullName: 'Chidi E.' });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
   });
 
   it('sends no code when the email is unchanged', async () => {

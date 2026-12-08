@@ -75,6 +75,17 @@ describe('POST /auth/forgot-password', () => {
     expect(sendMail.mock.calls[0][0].subject).toMatch(/password reset code: \d{6}/);
   });
 
+  it('takes a phone number but still sends the code by email', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...active, phone: '+2348031234567' });
+
+    const res = await post('forgot-password', { identifier: '08031234567' });
+
+    expect(res.status).toBe(204);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { phone: '+2348031234567' } });
+    expect(sendMail.mock.calls[0][0].to).toBe(active.email);
+    expect(sendMail.mock.calls[0][0].text).toMatch(/email or phone number and this code/);
+  });
+
   it('sends an activation code instead to an account waiting for activation', async () => {
     prisma.user.findUnique.mockResolvedValue(pending);
 
@@ -117,6 +128,19 @@ describe('POST /auth/verify-reset-code', () => {
     expect(prisma.oneTimeCode.findFirst.mock.calls[0][0].where).toMatchObject({
       purpose: 'RESET_PASSWORD',
     });
+  });
+
+  it('accepts the phone number the person typed on the previous screen', async () => {
+    prisma.user.findUnique.mockResolvedValue({ ...active, phone: '+2348031234567' });
+    prisma.oneTimeCode.findFirst.mockResolvedValue(storedCode());
+
+    const res = await post('verify-reset-code', {
+      identifier: '+234 803 123 4567',
+      code: '739104',
+    });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { phone: '+2348031234567' } });
   });
 
   it('rejects a wrong code and counts the attempt', async () => {

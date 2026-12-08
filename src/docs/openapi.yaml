@@ -44,7 +44,9 @@ info:
     <details>
     <summary><b>Logging in and staying logged in</b></summary>
 
-    1. `POST /auth/login` returns an **access token** (valid 15 minutes) and sets the **refresh token** as an
+    1. `POST /auth/login` with `{ identifier, password }`. `identifier` is the email **or** the phone number
+       from the "Email or Phone" field; send it as typed (`0803 123 4567` and `+2348031234567` both work).
+       It returns an **access token** (valid 15 minutes) and sets the **refresh token** as an
        `HttpOnly` cookie (`pc_refresh`, 7 days). The frontend never reads the cookie.
     2. Send `Authorization: Bearer <accessToken>` on every call. Keep the token in memory, not in localStorage.
     3. On `401 TOKEN_EXPIRED`, call `POST /auth/refresh`, then retry the original call once. On page load,
@@ -70,8 +72,11 @@ info:
     "New staff? Activate your account" link on the login page.
 
     **Forgot password.**
-    1. `POST /auth/forgot-password` with the email. Always `204`, whether or not the account exists.
-    2. Code screen: `POST /auth/verify-reset-code` → `resetToken` (15 minutes).
+    1. `POST /auth/forgot-password` with `identifier` (email or phone, as on the login page). Always `204`,
+       whether or not the account exists. The code **always goes by email**, also when they typed a phone
+       number, so the code screen should say "We sent a code to the email on your account". Don't show
+       the address: the API doesn't reveal it.
+    2. Code screen: `POST /auth/verify-reset-code` with the same `identifier` + code → `resetToken` (15 minutes).
     3. `POST /auth/reset-password` logs them in here and out everywhere else.
 
     Wrong, expired or used codes all give the same `INVALID_CODE`. After 5 wrong tries the code is
@@ -190,7 +195,7 @@ info:
     | 400 | INVALID_JSON | Body is not valid JSON |
     | 401 | UNAUTHORIZED | No or invalid token / cookie |
     | 401 | TOKEN_EXPIRED | Access token expired: refresh and retry |
-    | 401 | INVALID_CREDENTIALS | Wrong email or password, or the account isn't activated yet |
+    | 401 | INVALID_CREDENTIALS | Wrong email/phone or password, or the account isn't activated yet |
     | 403 | ACCOUNT_DISABLED | The account was deactivated |
     | 403 | FORBIDDEN | Role or estate not allowed |
     | 403 | CORS_NOT_ALLOWED | The frontend origin isn't on the allowlist |
@@ -209,6 +214,7 @@ info:
     | 409 | TECHNICIAN_NOT_IN_ESTATE | Technician isn't linked to that estate |
     | 409 | INVALID_JOB_STATE | Job action out of order, e.g. completing before starting |
     | 409 | EMAIL_TAKEN | Email already used |
+    | 409 | PHONE_TAKEN | Phone number already used by another staff account |
     | 409 | EMAIL_LOCKED | An activated account's email can't be changed |
     | 409 | CANNOT_DEACTIVATE_SELF | An admin tried to deactivate themselves |
     | 409 | ALREADY_EXISTS | Building name or flat label already used |
@@ -283,6 +289,7 @@ paths:
       tags: [Auth]
       operationId: login
       summary: Log in (staff)
+      description: Log in with an email or a Nigerian mobile number in `identifier`.
       security: []
       requestBody:
         required: true
@@ -495,8 +502,10 @@ paths:
       operationId: forgotPassword
       summary: Forgot password, send a reset code
       description: |
-        Always answers `204`, whether or not the email has an account. At most one code per minute;
-        older codes stop working. Accounts waiting for activation receive an activation code instead.
+        Always answers `204`, whether or not the email or phone number has an account. The code is
+        always sent **by email** to the address on the account, also when `identifier` is a phone number.
+        At most one code per minute; older codes stop working. Accounts waiting for activation receive an
+        activation code instead.
       security: []
       requestBody:
         required: true
@@ -504,12 +513,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email]
+              required: [identifier]
               properties:
-                email:
-                  type: string
-                  format: email
-                  example: amaka.obi@sunrise-estate.ng
+                identifier:
+                  $ref: '#/components/schemas/LoginIdentifier'
       responses:
         '204':
           description: If the email has an account, a code was sent
@@ -530,12 +537,10 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email, code]
+              required: [identifier, code]
               properties:
-                email:
-                  type: string
-                  format: email
-                  example: amaka.obi@sunrise-estate.ng
+                identifier:
+                  $ref: '#/components/schemas/LoginIdentifier'
                 code:
                   type: string
                   pattern: '^\d{6}$'
@@ -1241,7 +1246,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          $ref: '#/components/responses/EmailTaken'
+          $ref: '#/components/responses/AccountTaken'
   /users/{userId}:
     parameters:
       - $ref: '#/components/parameters/UserId'
@@ -1308,7 +1313,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED or EMAIL_TAKEN
+          description: CANNOT_DEACTIVATE_SELF, EMAIL_LOCKED, EMAIL_TAKEN or PHONE_TAKEN
           content:
             application/json:
               schema:
@@ -2281,7 +2286,7 @@ components:
               code: UNAUTHORIZED
               message: Authentication required
     InvalidCredentials:
-      description: Email or password is incorrect
+      description: Email, phone number or password is incorrect
       content:
         application/json:
           schema:
@@ -2289,7 +2294,7 @@ components:
           example:
             error:
               code: INVALID_CREDENTIALS
-              message: Email or password is incorrect
+              message: Email, phone number or password is incorrect
     Forbidden:
       description: You do not have access to this resource
       content:
@@ -2360,8 +2365,8 @@ components:
             error:
               code: ALREADY_EXISTS
               message: A building with this name already exists in the estate
-    EmailTaken:
-      description: An account with this email already exists
+    AccountTaken:
+      description: EMAIL_TAKEN or PHONE_TAKEN, another account already uses this email or phone number
       content:
         application/json:
           schema:
@@ -2650,14 +2655,20 @@ components:
               example: [image/jpeg, image/png, image/webp]
 
     # ── Auth & users ──
+    LoginIdentifier:
+      type: string
+      maxLength: 254
+      description: |
+        The email or the phone number, as the person typed it. Phone numbers must be Nigerian mobiles
+        (`08031234567`, `+2348031234567`, `2348031234567`; spaces and dashes are ignored).
+        Older clients may still send `email` instead; it is read the same way.
+      example: '0803 123 4567'
     LoginRequest:
       type: object
-      required: [email, password]
+      required: [identifier, password]
       properties:
-        email:
-          type: string
-          format: email
-          example: amaka.obi@sunrise-estate.ng
+        identifier:
+          $ref: '#/components/schemas/LoginIdentifier'
         password:
           type: string
           format: password
@@ -2739,6 +2750,7 @@ components:
           example: chidi.eze@sunrise-estate.ng
         phone:
           type: string
+          description: Nigerian mobile, any common format. Stored as +234…; must be unique (409 PHONE_TAKEN). Staff can log in with it.
           example: '+2348059876543'
         role:
           $ref: '#/components/schemas/StaffRole'
@@ -2766,6 +2778,7 @@ components:
         phone:
           type: string
           nullable: true
+          description: Nigerian mobile, any common format. Stored as +234…; must be unique (409 PHONE_TAKEN). Staff can log in with it.
           example: '+2348059876543'
         isActive:
           type: boolean
