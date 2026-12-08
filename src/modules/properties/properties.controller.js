@@ -74,16 +74,21 @@ function sendQr(res, { body, contentType, filename }) {
     .set('Content-Type', contentType)
     .set('Content-Disposition', `inline; filename="${filename}"`)
     .set('Cache-Control', 'private, max-age=300')
+    // The link inside depends on which frontend asked.
+    .vary('Origin')
     .send(body);
 }
 
 export async function getBuildingQr(req, res) {
   const { format } = req.validated.query;
-  sendQr(res, await properties.getBuildingQr(req.user, params(req).buildingId, format));
+  const appUrl = properties.qrAppUrl(req.get('origin'));
+  sendQr(res, await properties.getBuildingQr(req.user, params(req).buildingId, format, appUrl));
 }
 
 export async function getUnitQr(req, res) {
-  sendQr(res, await properties.getUnitQr(req.user, params(req).unitId, req.validated.query.format));
+  const { format } = req.validated.query;
+  const appUrl = properties.qrAppUrl(req.get('origin'));
+  sendQr(res, await properties.getUnitQr(req.user, params(req).unitId, format, appUrl));
 }
 
 export async function getUnitHistory(req, res) {

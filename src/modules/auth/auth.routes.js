@@ -5,10 +5,12 @@ import { validate } from '../../middleware/validate.js';
 import * as controller from './auth.controller.js';
 import {
   emailBody,
+  forgotPasswordBody,
   loginBody,
   resetPasswordBody,
   setPasswordBody,
   verifyEmailBody,
+  verifyResetCodeBody,
 } from './auth.schemas.js';
 
 export const authRouter = Router();
@@ -42,13 +44,13 @@ authRouter.post(
 authRouter.post(
   '/forgot-password',
   codeSendLimiter,
-  validate({ body: emailBody }),
+  validate({ body: forgotPasswordBody }),
   controller.forgotPassword,
 );
 authRouter.post(
   '/verify-reset-code',
   authLimiter,
-  validate({ body: verifyEmailBody }),
+  validate({ body: verifyResetCodeBody }),
   controller.verifyResetCode,
 );
 authRouter.post(

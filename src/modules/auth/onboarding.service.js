@@ -55,7 +55,7 @@ const EMAIL_COPY = {
     codeLabel: 'Your reset code is',
     path: '/reset-password',
     button: 'Reset my password',
-    steps: 'Enter your email and this code, then choose a new password.',
+    steps: 'Enter your email or phone number and this code, then choose a new password.',
     noButton: 'Open the PowerCare app and choose "Forgot password?".',
     ignore: "If this wasn't you, ignore this email: your password stays the same.",
   },
@@ -238,23 +238,24 @@ export async function setPassword({ setupToken, password }) {
 // ── Forgot password ─────────────────────────────────────────
 
 /**
- * An account still waiting for activation gets a fresh activation code instead. The response
- * is the same either way.
- * @param {string} email lower-cased
+ * The code always goes by email, also when the person typed their phone number. An account
+ * still waiting for activation gets a fresh activation code instead. The response is the same
+ * either way.
+ * @param {{ email: string } | { phone: string }} account from forgotPasswordBody
  */
-export async function forgotPassword(email) {
-  const user = await prisma.user.findUnique({ where: { email } });
+export async function forgotPassword(account) {
+  const user = await prisma.user.findUnique({ where: account });
   if (isActivated(user)) await issueCodeWithCooldown(user, RESET);
   else if (isPending(user)) await issueCodeWithCooldown(user, ACTIVATE);
 }
 
 /**
- * @param {{ email: string, code: string }} input
+ * @param {{ account: { email: string } | { phone: string }, code: string }} input
  * @returns {Promise<{ resetToken: string, expiresIn: number }>}
  * @throws {AppError} 400 INVALID_CODE (same answer for every failure)
  */
-export async function verifyResetCode({ email, code }) {
-  const user = await prisma.user.findUnique({ where: { email } });
+export async function verifyResetCode({ account, code }) {
+  const user = await prisma.user.findUnique({ where: account });
   if (!isActivated(user)) throw invalidCode();
   await consumeCode(user, RESET, code);
 
