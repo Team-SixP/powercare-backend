@@ -98,7 +98,7 @@ info:
     | Screen | Calls |
     | --- | --- |
     | Dashboard | `GET /analytics/summary?estateId=` |
-    | Status board | `GET /incidents` + live `incident.updated` / `incident.merged` from `/events` |
+    | Status board | `buildings` in `GET /analytics/summary` (one row per building), refetch on live `report.created`, `incident.*` and `assignment.*` events from `/events`; `GET /incidents` for the list |
     | Reports list and detail | `GET /reports` (filters: status, category, dangerous, building, flat, dates), `GET /reports/{id}` |
     | Incident detail | `GET /incidents/{id}`, then `PATCH .../type`, `.../status`, `.../severity` |
     | Assign a technician | `GET /estates/{id}/technicians` (fewest open jobs first), then `POST /assignments` |
@@ -2106,7 +2106,8 @@ paths:
         `totals.reports`, `totals.incidents`, `byCategory`, `byStatus` (their status now),
         `hotspots` (top 5 flats) and `reportsPerDay` (Lagos days, every day listed, zeros included).
         `averageResolutionHours` covers reports resolved in the period.
-        The `open…` and `dangerousOpen` totals are the current state, whatever the period.
+        The `open…`, `dangerousOpen` and `jobs…` totals and `buildings` (the live status board) are the
+        current state, whatever the period.
       parameters:
         - name: estateId
           in: query
@@ -3860,6 +3861,14 @@ components:
             openRecurrenceAlerts:
               type: integer
               example: 2
+            jobsInProgress:
+              type: integer
+              description: Jobs a technician has started and not yet marked fixed
+              example: 6
+            jobsAwaitingConfirmation:
+              type: integer
+              description: Jobs marked fixed, waiting for a manager to confirm
+              example: 1
         averageResolutionHours:
           type: number
           nullable: true
@@ -3926,3 +3935,56 @@ components:
           example:
             - { date: '2026-12-01', count: 3 }
             - { date: '2026-12-02', count: 14 }
+        buildings:
+          type: array
+          description: |
+            The live status board: every building of the estate (also those with nothing open), sorted by
+            name. Counts are what is open now. Reports of a grid outage count in their own building.
+          items:
+            type: object
+            properties:
+              buildingId:
+                type: string
+                format: uuid
+              buildingName:
+                type: string
+              openReports:
+                type: integer
+              affectedUnits:
+                type: integer
+                description: Flats with at least one open report (common-area reports not counted)
+              dangerousOpen:
+                type: integer
+              openIncidents:
+                type: integer
+                description: Open incidents of this building (a grid outage belongs to no single building)
+              hasOutage:
+                type: boolean
+                description: At least one open NO_POWER, PARTIAL_POWER or VOLTAGE_FLUCTUATION report
+              openByCategory:
+                type: array
+                description: Most reported first
+                items:
+                  type: object
+                  properties:
+                    category:
+                      $ref: '#/components/schemas/FaultCategory'
+                    count:
+                      type: integer
+          example:
+            - buildingId: 7a1d4c22-5e3f-4b6a-8c9d-0e1f2a3b4c5d
+              buildingName: Block A
+              openReports: 1
+              affectedUnits: 1
+              dangerousOpen: 1
+              openIncidents: 0
+              hasOutage: false
+              openByCategory: [{ category: METER, count: 1 }]
+            - buildingId: 8b2e5d33-6f4a-4c7b-9d0e-1f2a3b4c5d6e
+              buildingName: Block B
+              openReports: 12
+              affectedUnits: 12
+              dangerousOpen: 0
+              openIncidents: 1
+              hasOutage: true
+              openByCategory: [{ category: NO_POWER, count: 12 }]
