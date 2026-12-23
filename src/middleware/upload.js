@@ -1,6 +1,7 @@
 // Photo uploads: multer in memory, images only, max 4 files of 5 MB.
 // The file type is checked from the file's first bytes, not only the browser-supplied type.
 import multer from 'multer';
+import { env } from '../config/env.js';
 import { AppError } from '../lib/AppError.js';
 import { UPLOAD_LIMITS } from '../lib/choices.js';
 
@@ -56,3 +57,39 @@ export function photoUpload(req, res, next) {
     next();
   });
 }
+
+/**
+ * Photos stay in memory until they reach Cloudinary, so only `max` uploads may be in progress
+ * at once (up to 4 × 5 MB each); the rest get 503 and can try again. Keeps a burst of uploads
+ * from using up the server's memory. Requests without photos (not multipart) are not counted.
+ * @param {number} max
+ */
+export function limitConcurrentUploads(max) {
+  let inProgress = 0;
+  return (req, res, next) => {
+    if (!req.is('multipart/form-data')) return next();
+    if (inProgress >= max) {
+      res.set('Retry-After', '10');
+      return next(
+        new AppError(
+          503,
+          'UPLOADS_BUSY',
+          'Too many photo uploads right now, please try again in a few seconds',
+        ),
+      );
+    }
+    inProgress++;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      inProgress--;
+    };
+    res.on('finish', release);
+    res.on('close', release);
+    next();
+  };
+}
+
+/** Upload slots for the public report form (UPLOAD_CONCURRENCY at once). */
+export const uploadSlots = limitConcurrentUploads(env.UPLOAD_CONCURRENCY);

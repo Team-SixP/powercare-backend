@@ -1,7 +1,7 @@
 // Subscribes each module's *.events.js handlers to the event bus. Called once by server.js
 // (not by app.js, so tests only run the handlers they register themselves).
 import { logger } from '../config/logger.js';
-import { eventBus } from './eventBus.js';
+import { drainTrackedRuns, eventBus, trackRun } from './eventBus.js';
 import { registerIncidentEvents } from '../modules/incidents/incidents.events.js';
 import { registerTriageEvents } from '../modules/triage/triage.events.js';
 import { registerRecurrenceEvents } from '../modules/recurrence/recurrence.events.js';
@@ -10,12 +10,10 @@ import {
   registerRealtimeEvents,
 } from '../modules/notifications/notifications.events.js';
 
-/** In-flight handler runs, so shutdown can wait for them. */
-const inFlight = new Set();
-
 /**
  * Wraps a handler so a failure is logged with its name and the report it was working on,
- * and never reaches the request that emitted the event.
+ * and never reaches the request that emitted the event. Each run is tracked (see trackRun),
+ * so shutdown and emitAndWait can wait for it and see whether it failed.
  * @param {string} event
  * @param {string} name
  * @param {(payload: any) => Promise<unknown>} handler
@@ -24,14 +22,17 @@ function on(event, name, handler) {
   eventBus.on(event, (payload) => {
     const run = Promise.resolve()
       .then(() => handler(payload))
-      .catch((err) => {
-        logger.error(
-          { err, handler: name, event, reportId: payload?.reportId },
-          'Event handler failed',
-        );
-      })
-      .finally(() => inFlight.delete(run));
-    inFlight.add(run);
+      .then(
+        () => true,
+        (err) => {
+          logger.error(
+            { err, handler: name, event, reportId: payload?.reportId },
+            'Event handler failed',
+          );
+          return false;
+        },
+      );
+    trackRun(run);
   });
 }
 
@@ -48,20 +49,7 @@ export function registerEventHandlers() {
 }
 
 /**
- * Waits for running handlers (e.g. an AI call) to finish, up to timeoutMs.
+ * Waits for running handlers (e.g. an AI call) and report follow-ups to finish, up to timeoutMs.
  * @param {number} timeoutMs
  */
-export async function drainEventHandlers(timeoutMs) {
-  // Handlers can trigger more handlers (grouping → incident notification), so loop until idle.
-  const deadline = Date.now() + timeoutMs;
-  while (inFlight.size > 0 && Date.now() < deadline) {
-    let timer;
-    await Promise.race([
-      Promise.allSettled([...inFlight]),
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, deadline - Date.now());
-      }),
-    ]);
-    clearTimeout(timer);
-  }
-}
+export const drainEventHandlers = (timeoutMs) => drainTrackedRuns(timeoutMs);

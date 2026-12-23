@@ -32,8 +32,9 @@ export function registerRealtimeEvents(on) {
   on(
     EVENTS.REPORT_CREATED,
     'live-report',
-    async ({ reportId, estateId, isPotentiallyDangerous }) => {
-      if (streamCount() === 0) return;
+    async ({ reportId, estateId, isPotentiallyDangerous, recovered }) => {
+      // A recovered follow-up is for an old report: dashboards already have it.
+      if (recovered || streamCount() === 0) return;
       const report = await getReportSummary(reportId);
       if (!report) return;
       publish('report.created', report, { estateId });

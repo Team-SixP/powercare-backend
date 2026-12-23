@@ -7,7 +7,8 @@ export { checkDanger } from './keywordRules.js';
 
 /**
  * report.created handler, runs after the response. On failure the TriageResult is marked FAILED;
- * the report itself is never affected.
+ * the report itself is never affected. A report already triaged (its follow-up running again,
+ * see reportFollowUp.js) keeps its result: the AI is not asked twice.
  * @param {string} reportId
  * @param {{ request?: typeof requestTriage }} [deps] for tests
  * @returns {Promise<null | { reportId: string, estateId: string, status: 'COMPLETED'|'FAILED',
@@ -23,6 +24,9 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
       description: true,
       category: true,
       isPotentiallyDangerous: true,
+      triage: {
+        select: { status: true, suggestedSeverity: true, dangerFlags: true, confidence: true },
+      },
     },
   });
   if (!report) return null;
@@ -31,6 +35,16 @@ export async function runAiTriage(reportId, { request = requestTriage } = {}) {
     estateId: report.estateId,
     keywordFlagged: report.isPotentiallyDangerous,
   };
+  const done = report.triage;
+  if (done && done.status !== 'PENDING') {
+    return {
+      ...summary,
+      status: done.status,
+      suggestedSeverity: done.suggestedSeverity,
+      dangerFlags: done.dangerFlags,
+      confidence: done.confidence,
+    };
+  }
 
   try {
     const { result: suggestion, attempts } = await request({

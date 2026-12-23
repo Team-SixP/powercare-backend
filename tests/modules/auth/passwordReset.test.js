@@ -151,9 +151,9 @@ describe('POST /auth/verify-reset-code', () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('INVALID_CODE');
-    expect(prisma.oneTimeCode.update).toHaveBeenCalledWith({
-      where: { id: 'otp-9' },
-      data: { attempts: 1 },
+    expect(prisma.oneTimeCode.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'otp-9', consumedAt: null, attempts: { lt: 5 } },
+      data: { attempts: { increment: 1 } },
     });
   });
 

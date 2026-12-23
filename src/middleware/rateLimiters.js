@@ -28,3 +28,23 @@ export const codeSendLimiter = rateLimit({ ...baseOptions, limit: 5 });
 
 /** Stricter limiter for the no-auth QR endpoints under /api/v1/public. */
 export const publicLimiter = rateLimit({ ...baseOptions, limit: env.PUBLIC_RATE_LIMIT_MAX });
+
+/**
+ * Accepted reports per QR code, whoever sends them, so one printed code can't flood an estate
+ * with AI calls, photos and alerts. Use after validate (the code is in the form body); reports
+ * that fail (unknown code) don't count.
+ */
+export const qrReportLimiter = rateLimit({
+  ...baseOptions,
+  limit: env.QR_REPORT_LIMIT_MAX,
+  skipFailedRequests: true,
+  keyGenerator: (req) => `qr:${req.validated.body.qrToken}`,
+  handler: (_req, _res, next) =>
+    next(
+      new AppError(
+        429,
+        'QR_RATE_LIMITED',
+        'Many reports were just sent from this QR code. Please try again in a few minutes.',
+      ),
+    ),
+});
