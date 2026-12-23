@@ -56,11 +56,13 @@ const schema = z.object({
   RATE_LIMIT_MAX: positiveInt(300),
   PUBLIC_RATE_LIMIT_MAX: positiveInt(20),
   AUTH_RATE_LIMIT_MAX: positiveInt(10), // failed logins per IP per window
+  QR_REPORT_LIMIT_MAX: positiveInt(10), // accepted reports per QR code per window
 
   // Uploads (Cloudinary)
   CLOUDINARY_CLOUD_NAME: required,
   CLOUDINARY_API_KEY: required,
   CLOUDINARY_API_SECRET: required,
+  UPLOAD_CONCURRENCY: positiveInt(8), // photo uploads held in memory at once (4 × 5 MB each)
 
   // AI triage. "cloudflare": Cloudflare Workers AI (needs CLOUDFLARE_ACCOUNT_ID and
   // CLOUDFLARE_AI_TOKEN). "http": a service that implements the triage contract at TRIAGE_URL

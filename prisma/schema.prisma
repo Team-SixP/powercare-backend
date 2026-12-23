@@ -280,6 +280,10 @@ model Report {
   updatedAt  DateTime  @updatedAt
   resolvedAt DateTime?
 
+  // Set once grouping, AI triage, recurrence and notifications have all run. Null after that
+  // means the work was cut off (restart, failure) and the recovery sweep runs it again.
+  followUpDoneAt DateTime?
+
   estate              Estate          @relation(fields: [estateId], references: [id])
   building            Building        @relation(fields: [buildingId], references: [id])
   unit                Unit?           @relation(fields: [unitId], references: [id])
@@ -296,6 +300,7 @@ model Report {
   @@index([estateId, status]) // dashboard
   @@index([incidentId])
   @@index([isPotentiallyDangerous, status])
+  @@index([followUpDoneAt, createdAt]) // recovery: "follow-ups that never finished"
   @@map("reports")
 }
 

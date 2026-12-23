@@ -689,6 +689,10 @@ paths:
       description: |
         Send as `multipart/form-data`. Photos are optional: up to 4, JPEG/PNG/WebP, 5 MB each.
 
+        Each QR code accepts a limited number of reports per 15 minutes, from anyone
+        (429 `QR_RATE_LIMITED`). When many photo uploads arrive at once the server answers
+        503 `UPLOADS_BUSY` with `Retry-After`: send the form again a few seconds later.
+
         The response contains the **tracking code once only**. Show it clearly and ask the resident
         to save it with the reference. If `isPotentiallyDangerous` is true, show `safetyAdvice` prominently.
       security: []
@@ -721,6 +725,8 @@ paths:
           $ref: '#/components/responses/UnsupportedFileType'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/UploadsBusy'
   /public/reports/track:
     post:
       tags: [Public]
@@ -2406,6 +2412,21 @@ components:
             error:
               code: RATE_LIMITED
               message: Too many requests, please try again later
+    UploadsBusy:
+      description: Too many photo uploads in progress; try again after `Retry-After` seconds
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds to wait before sending the form again
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: UPLOADS_BUSY
+              message: Too many photo uploads right now, please try again in a few seconds
     ServiceUnavailable:
       description: Database is unreachable
       content:

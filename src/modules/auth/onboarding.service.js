@@ -157,12 +157,21 @@ async function consumeCode(user, purpose, code) {
   });
   if (!stored) throw invalidCode();
 
+  // Count the attempt before checking the code, in one statement. Requests sent at the same
+  // moment each take their own attempt, so at most MAX_ATTEMPTS guesses ever reach the check.
+  const counted = await prisma.oneTimeCode.updateMany({
+    where: { id: stored.id, consumedAt: null, attempts: { lt: MAX_ATTEMPTS } },
+    data: { attempts: { increment: 1 } },
+  });
+  if (counted.count === 0) throw invalidCode();
+
   if (!codeMatches(code, stored.codeHash)) {
-    const attempts = stored.attempts + 1;
-    const changes = { attempts };
-    // Too many wrong guesses burns the code.
-    if (attempts >= MAX_ATTEMPTS) changes.consumedAt = now;
-    await prisma.oneTimeCode.update({ where: { id: stored.id }, data: changes });
+    // Too many wrong guesses burns the code. Checked in the database, not on the row read
+    // above, which a parallel guess may already have made stale.
+    await prisma.oneTimeCode.updateMany({
+      where: { id: stored.id, consumedAt: null, attempts: { gte: MAX_ATTEMPTS } },
+      data: { consumedAt: now },
+    });
     throw invalidCode();
   }
 

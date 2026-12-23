@@ -1,7 +1,7 @@
 // No login, so these get a stricter rate limit.
 import { Router } from 'express';
-import { publicLimiter } from '../../middleware/rateLimiters.js';
-import { photoUpload } from '../../middleware/upload.js';
+import { publicLimiter, qrReportLimiter } from '../../middleware/rateLimiters.js';
+import { photoUpload, uploadSlots } from '../../middleware/upload.js';
 import { validate } from '../../middleware/validate.js';
 import * as controller from './public.controller.js';
 import { createReportBody, qrTokenParams, trackBody } from './public.schemas.js';
@@ -16,7 +16,9 @@ publicRouter.get('/qr/:qrToken', validate({ params: qrTokenParams }), controller
 publicRouter.post('/reports/track', validate({ body: trackBody }), controller.trackReport);
 publicRouter.post(
   '/reports',
+  uploadSlots,
   photoUpload,
   validate({ body: createReportBody }),
+  qrReportLimiter,
   controller.createReport,
 );

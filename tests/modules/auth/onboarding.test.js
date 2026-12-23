@@ -103,22 +103,38 @@ describe('POST /auth/verify-email', () => {
 
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('INVALID_CODE');
-    expect(prisma.oneTimeCode.update).toHaveBeenCalledWith({
-      where: { id: 'otp-1' },
-      data: { attempts: 2 },
+    // Counted in one statement, before the check, and only while attempts are left.
+    expect(prisma.oneTimeCode.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'otp-1', consumedAt: null, attempts: { lt: 5 } },
+      data: { attempts: { increment: 1 } },
     });
   });
 
-  it('cancels the code after the 5th wrong try', async () => {
+  it('cancels the code once the 5th wrong try is counted', async () => {
     prisma.user.findUnique.mockResolvedValue(pending);
     prisma.oneTimeCode.findFirst.mockResolvedValue(storedCode({ attempts: 4 }));
 
     await post('verify-email', { email: pending.email, code: '000000' });
 
-    expect(prisma.oneTimeCode.update).toHaveBeenCalledWith({
-      where: { id: 'otp-1' },
-      data: { attempts: 5, consumedAt: expect.any(Date) },
+    // Decided by the database's count, not the row read before parallel guesses moved it on.
+    expect(prisma.oneTimeCode.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'otp-1', consumedAt: null, attempts: { gte: 5 } },
+      data: { consumedAt: expect.any(Date) },
     });
+  });
+
+  it('refuses even the right code once parallel guesses have used up the attempts', async () => {
+    prisma.user.findUnique.mockResolvedValue(pending);
+    // The row read says 0 attempts, but other requests counted theirs in the meantime.
+    prisma.oneTimeCode.findFirst.mockResolvedValue(storedCode({ attempts: 0 }));
+    prisma.oneTimeCode.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const res = await post('verify-email', { email: pending.email, code: '482913' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('INVALID_CODE');
+    expect(prisma.oneTimeCode.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
   it('gives the same answer for an unknown email, an active account and no valid code', async () => {
@@ -140,7 +156,10 @@ describe('POST /auth/verify-email', () => {
   it('lets only one of two simultaneous requests use the code', async () => {
     prisma.user.findUnique.mockResolvedValue(pending);
     prisma.oneTimeCode.findFirst.mockResolvedValue(storedCode());
-    prisma.oneTimeCode.updateMany.mockResolvedValueOnce({ count: 0 });
+    // The attempt is counted, then the other request has already claimed the code.
+    prisma.oneTimeCode.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
 
     const res = await post('verify-email', { email: pending.email, code: '482913' });
 

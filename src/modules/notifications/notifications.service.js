@@ -51,6 +51,17 @@ export async function notifyUsers(userIds, { type, title, body, data }) {
   return rows;
 }
 
+/**
+ * Whether the estate was already told about this report. A report's follow-up can run twice
+ * (see reportFollowUp.js), and an alert must not go out twice.
+ * @param {string} type
+ * @param {string} reportId
+ */
+const alreadyNotified = async (type, reportId) =>
+  (await prisma.notification.count({
+    where: { type, data: { path: ['reportId'], equals: reportId } },
+  })) > 0;
+
 const notifyEstate = async (estateId, message) =>
   notifyUsers(await findEstateRecipients(estateId), message);
 
@@ -80,6 +91,9 @@ export async function notifyReportCreated({ reportId }, isGroupable) {
   const report = await loadReport(reportId);
   if (!report) return [];
   const ref = formatReportRef(report.number);
+  const type = report.isPotentiallyDangerous ? 'DANGER_FLAG' : 'NEW_REPORT';
+  if (!report.isPotentiallyDangerous && isGroupable(report.category)) return [];
+  if (await alreadyNotified(type, report.id)) return [];
   if (report.isPotentiallyDangerous) {
     const signs =
       report.keywordFlags.length > 0
@@ -92,7 +106,6 @@ export async function notifyReportCreated({ reportId }, isGroupable) {
       data: { reportId: report.id },
     });
   }
-  if (isGroupable(report.category)) return [];
   return notifyEstate(report.estateId, {
     type: 'NEW_REPORT',
     title: `New report: ${categoryLabel(report.category)}`,
@@ -158,7 +171,7 @@ export async function notifyAiDanger(triage) {
   const worrying = triage.dangerFlags.length > 0 || triage.suggestedSeverity === 'CRITICAL';
   if (triage.status !== 'COMPLETED' || triage.keywordFlagged || !worrying) return [];
   const report = await loadReport(triage.reportId);
-  if (!report) return [];
+  if (!report || (await alreadyNotified('DANGER_FLAG', report.id))) return [];
   const signs = triage.dangerFlags.length > 0 ? `: ${triage.dangerFlags.join(', ')}` : '';
   const confidencePercent = Math.round((triage.confidence ?? 0) * 100);
   return notifyEstate(report.estateId, {

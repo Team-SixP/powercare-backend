@@ -19,7 +19,7 @@ import {
   normalizeTrackingCode,
   parseReportRef,
 } from '../../lib/references.js';
-import { EVENTS, eventBus } from '../../events/eventBus.js';
+import { startReportFollowUp, toReportCreatedEvent } from '../reports/reportFollowUp.js';
 import { checkDanger } from '../triage/triage.service.js';
 
 const TRACKING_ROUNDS = env.NODE_ENV === 'test' ? 4 : 10;
@@ -122,8 +122,8 @@ async function savePhotos(report, files) {
 }
 
 /**
- * Runs the keyword danger check inline, then emits report.created for grouping, AI triage,
- * recurrence and notifications.
+ * Runs the keyword danger check inline, then starts the follow-up (grouping, AI triage,
+ * recurrence and notifications) without waiting for it.
  * @param {{ qrToken: string, category: string, description: string, reporterName?: string,
  *   reporterPhone?: string }} input
  * @param {Array<{ buffer: Buffer, mimetype: string, size: number }>} files
@@ -158,16 +158,7 @@ export async function createReport(input, files = []) {
 
   const photoCount = await savePhotos(report, files);
 
-  eventBus.emit(EVENTS.REPORT_CREATED, {
-    reportId: report.id,
-    estateId: report.estateId,
-    buildingId: report.buildingId,
-    unitId: report.unitId,
-    category: report.category,
-    isPotentiallyDangerous: report.isPotentiallyDangerous,
-    keywordFlags: report.keywordFlags,
-    createdAt: report.createdAt,
-  });
+  startReportFollowUp(toReportCreatedEvent(report));
 
   return {
     reference: formatReportRef(report.number),
